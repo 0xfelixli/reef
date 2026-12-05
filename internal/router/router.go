@@ -164,7 +164,7 @@ func (r *Router) buildRouteCandidates(routeName string, route config.RouteConfig
 	}
 
 	// Manual mode: stick to active target first
-	if globalMode == "manual" || route.Strategy == "manual" {
+	if globalMode == config.RouteModeManual || route.Strategy == config.RouteStrategyManual {
 		t := targets[activeIdx]
 		if pc, ok := provMap[t.Provider]; ok && pc.Enabled {
 			um := t.Model
@@ -177,7 +177,7 @@ func (r *Router) buildRouteCandidates(routeName string, route config.RouteConfig
 	}
 
 	orderedTargets := make([]config.RouteTarget, 0, len(targets))
-	if route.Strategy == "round-robin" {
+	if route.Strategy == config.RouteStrategyRoundRobin {
 		r.mu.Lock()
 		ctr, ok := r.rrCount[routeName]
 		if !ok {

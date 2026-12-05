@@ -92,7 +92,11 @@ type Model struct {
 	confirmDelID  string
 	confirmDelExp time.Time
 	agentCursor   int
-	agentModelIdx map[string]int
+	agentPickOpen bool
+	agentPickCur  int
+	agentPickQ    string
+	agentPickSel  map[string]bool
+	agentPickDef  string
 	piCleanOnly   bool
 	trafficCursor int
 	trafficDetail bool
@@ -120,14 +124,13 @@ func Run(adminListen, cfgPath string, startFn StartDaemonFunc) error {
 
 func NewModel(adminListen, cfgPath string, startFn StartDaemonFunc) *Model {
 	return &Model{
-		client:        admin.NewClient(adminListen),
-		cfgPath:       cfgPath,
-		startDaemon:   startFn,
-		window:        "today",
-		agentModelIdx: map[string]int{},
-		piCleanOnly:   true,
-		width:         112,
-		height:        34,
+		client:      admin.NewClient(adminListen),
+		cfgPath:     cfgPath,
+		startDaemon: startFn,
+		window:      "today",
+		piCleanOnly: true,
+		width:       112,
+		height:      34,
 	}
 }
 
@@ -217,7 +220,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.activeModels = msg.boot.ActiveModels
 		m.stats = &stats
 		m.traffic = msg.boot.Traffic
-		m.syncAgentModelIndices()
 		m.clampCursors()
 		if wasOffline && m.sseCh == nil {
 			return m, m.connectSSECmd()
@@ -299,26 +301,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) syncAgentModelIndices() {
-	for _, a := range m.agents {
-		if _, exists := m.agentModelIdx[a.ID]; !exists {
-			idx := 0
-			for i, am := range m.activeModels {
-				if am.ID == a.CurrentModel {
-					idx = i
-					break
-				}
+func (m *Model) filteredAgentModels() []router.ModelEntry {
+	q := strings.TrimSpace(strings.ToLower(m.agentPickQ))
+	if q == "" {
+		return m.activeModels
+	}
+	terms := strings.Fields(q)
+	var out []router.ModelEntry
+	for _, am := range m.activeModels {
+		hay := strings.ToLower(am.ProviderID + " " + am.ProviderName + " " + am.ID)
+		ok := true
+		for _, t := range terms {
+			if !strings.Contains(hay, t) {
+				ok = false
+				break
 			}
-			m.agentModelIdx[a.ID] = idx
-		} else if len(m.activeModels) > 0 && m.agentModelIdx[a.ID] >= len(m.activeModels) {
-			m.agentModelIdx[a.ID] = 0
+		}
+		if ok {
+			out = append(out, am)
 		}
 	}
+	return out
 }
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.form.open {
 		return m.handleFormKey(msg)
+	}
+	if m.agentPickOpen {
+		return m.handleAgentPickerKey(msg)
 	}
 	k := msg.String()
 	switch k {
@@ -565,6 +576,148 @@ func (m *Model) handleProvidersKey(k string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func isMultiModelAgent(id string) bool {
+	return id == "pi" || id == "omp" || id == "fx" || id == "opencode"
+}
+
+func displayModelName(provID, modelID string) string {
+	if provID != "" && strings.HasPrefix(modelID, provID+"/") {
+		return strings.TrimPrefix(modelID, provID+"/")
+	}
+	return modelID
+}
+
+func (m *Model) handleAgentPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(m.agents) == 0 || m.agentCursor >= len(m.agents) {
+		m.agentPickOpen = false
+		return m, nil
+	}
+	a := m.agents[m.agentCursor]
+	multi := isMultiModelAgent(a.ID)
+	filt := m.filteredAgentModels()
+	k := msg.String()
+	switch k {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		m.agentPickOpen = false
+		m.agentPickQ = ""
+		return m, nil
+	case "up":
+		if m.agentPickCur > 0 {
+			m.agentPickCur--
+		}
+		return m, nil
+	case "down":
+		if m.agentPickCur < len(filt)-1 {
+			m.agentPickCur++
+		}
+		return m, nil
+	case "backspace":
+		if len(m.agentPickQ) > 0 {
+			runes := []rune(m.agentPickQ)
+			m.agentPickQ = string(runes[:len(runes)-1])
+			m.agentPickCur = 0
+		}
+		return m, nil
+	case " ":
+		if multi && len(filt) > 0 && m.agentPickCur < len(filt) {
+			id := filt[m.agentPickCur].ID
+			if m.agentPickSel == nil {
+				m.agentPickSel = map[string]bool{}
+			}
+			if m.agentPickSel[id] {
+				delete(m.agentPickSel, id)
+				if m.agentPickDef == id {
+					m.agentPickDef = ""
+				}
+			} else {
+				m.agentPickSel[id] = true
+				if m.agentPickDef == "" {
+					m.agentPickDef = id
+				}
+			}
+			return m, nil
+		}
+	case "tab", "ctrl+d":
+		if multi && len(filt) > 0 && m.agentPickCur < len(filt) {
+			id := filt[m.agentPickCur].ID
+			if m.agentPickSel == nil {
+				m.agentPickSel = map[string]bool{}
+			}
+			m.agentPickSel[id] = true
+			m.agentPickDef = id
+			return m, nil
+		}
+	case "ctrl+a":
+		if multi && len(filt) > 0 {
+			if m.agentPickSel == nil {
+				m.agentPickSel = map[string]bool{}
+			}
+			allSel := true
+			for _, am := range filt {
+				if !m.agentPickSel[am.ID] {
+					allSel = false
+					break
+				}
+			}
+			for _, am := range filt {
+				if allSel {
+					delete(m.agentPickSel, am.ID)
+				} else {
+					m.agentPickSel[am.ID] = true
+				}
+			}
+			return m, nil
+		}
+	case "enter":
+		if len(filt) == 0 || m.agentPickCur >= len(filt) {
+			return m, nil
+		}
+		curID := filt[m.agentPickCur].ID
+		chosenDef := curID
+		var selectedList []string
+		if multi {
+			for _, am := range m.activeModels {
+				if m.agentPickSel[am.ID] {
+					selectedList = append(selectedList, am.ID)
+				}
+			}
+			if len(selectedList) == 0 {
+				selectedList = []string{curID}
+				chosenDef = curID
+			} else if m.agentPickDef != "" && m.agentPickSel[m.agentPickDef] {
+				chosenDef = m.agentPickDef
+			} else if m.agentPickSel[curID] {
+				chosenDef = curID
+			} else {
+				chosenDef = selectedList[0]
+			}
+		}
+		clean := (a.ID == "pi" || a.ID == "omp") && m.piCleanOnly
+		m.agentPickOpen = false
+		m.agentPickQ = ""
+		return m, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := m.client.SyncAgent(ctx, a.ID, chosenDef, "", selectedList, clean); err != nil {
+				return actionDoneMsg{toast: err.Error(), isErr: true}
+			}
+			if len(selectedList) > 1 {
+				return actionDoneMsg{toast: fmt.Sprintf("Synced %s (%d models, default: %s)", a.Name, len(selectedList), chosenDef)}
+			}
+			return actionDoneMsg{toast: fmt.Sprintf("Synced %s → %s", a.Name, chosenDef)}
+		}
+	default:
+		if len(msg.Runes) > 0 && msg.Type == tea.KeyRunes {
+			m.agentPickQ += string(msg.Runes)
+			m.agentPickCur = 0
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m *Model) handleAgentsKey(k string) (tea.Model, tea.Cmd) {
 	if len(m.agents) == 0 {
 		return m, nil
@@ -579,38 +732,39 @@ func (m *Model) handleAgentsKey(k string) (tea.Model, tea.Cmd) {
 		if m.agentCursor < len(m.agents)-1 {
 			m.agentCursor++
 		}
-	case "left", "h":
-		if len(m.activeModels) > 0 {
-			idx := m.agentModelIdx[a.ID] - 1
-			if idx < 0 {
-				idx = len(m.activeModels) - 1
-			}
-			m.agentModelIdx[a.ID] = idx
-		}
-	case "right", "l", "m":
-		if len(m.activeModels) > 0 {
-			m.agentModelIdx[a.ID] = (m.agentModelIdx[a.ID] + 1) % len(m.activeModels)
-		}
 	case "c":
-		if a.ID == "pi" {
+		if a.ID == "pi" || a.ID == "omp" {
 			m.piCleanOnly = !m.piCleanOnly
-			m.setToast(fmt.Sprintf("Pi clean mode → %s", fmtBool(m.piCleanOnly)), false)
+			m.setToast(fmt.Sprintf("%s clean mode → %s", a.Name, fmtBool(m.piCleanOnly)), false)
 		}
 	case "enter", " ":
 		if len(m.activeModels) == 0 {
-			m.setToast("Add a provider & models in tab 2 first", true)
+			m.setToast("Add a provider & fetch models in tab 2 first", true)
 			return m, nil
 		}
-		chosen := m.activeModels[m.agentModelIdx[a.ID]].ID
-		clean := a.ID == "pi" && m.piCleanOnly
-		return m, func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if _, err := m.client.SyncAgent(ctx, a.ID, chosen, "", clean); err != nil {
-				return actionDoneMsg{toast: err.Error(), isErr: true}
+		m.agentPickOpen = true
+		m.agentPickQ = ""
+		m.agentPickCur = 0
+		m.agentPickDef = a.CurrentModel
+		m.agentPickSel = map[string]bool{}
+		if isMultiModelAgent(a.ID) {
+			if a.Connected && len(a.SyncedModels) > 0 {
+				for _, sm := range a.SyncedModels {
+					m.agentPickSel[sm] = true
+				}
+			} else {
+				for _, am := range m.activeModels {
+					m.agentPickSel[am.ID] = true
+				}
 			}
-			return actionDoneMsg{toast: fmt.Sprintf("Synced %s → %s", a.Name, chosen)}
 		}
+		for i, am := range m.activeModels {
+			if am.ID == a.CurrentModel {
+				m.agentPickCur = i
+				break
+			}
+		}
+		return m, nil
 	case "R":
 		if !a.HasBackup {
 			m.setToast("No backup available for "+a.Name, true)
@@ -739,6 +893,8 @@ func (m *Model) View() string {
 		body = m.renderOffline()
 	} else if m.form.open {
 		body = m.renderProviderForm()
+	} else if m.agentPickOpen {
+		body = m.renderAgentModelPicker()
 	} else {
 		switch m.tab {
 		case tabDashboard:
@@ -963,37 +1119,128 @@ func (m *Model) renderProviders() string {
 	return lipgloss.JoinVertical(lipgloss.Left, table, detail)
 }
 
+func (m *Model) modelProviderID(modelID string) string {
+	for _, am := range m.activeModels {
+		if am.ID == modelID {
+			if am.ProviderID != "" {
+				return am.ProviderID
+			}
+			return am.ProviderName
+		}
+	}
+	return ""
+}
+
+func (m *Model) renderAgentModelPicker() string {
+	w := min(84, max(62, m.width-4))
+	a := m.agents[m.agentCursor]
+	multi := isMultiModelAgent(a.ID)
+	filt := m.filteredAgentModels()
+
+	titleMeta := fmt.Sprintf("  (%d/%d models)", len(filt), len(m.activeModels))
+	if multi {
+		titleMeta = fmt.Sprintf("  (%d checked · %d/%d shown)", len(m.agentPickSel), len(filt), len(m.activeModels))
+	}
+	var rows []string
+	rows = append(rows,
+		styleTitle.Render("SYNC "+strings.ToUpper(a.Name)+" — SELECT MODELS")+styleMuted.Render(titleMeta),
+		styleMuted.Render("Filter: ")+styleTitle.Render(m.agentPickQ+"▏")+styleMuted.Render("  (type provider or model name)"),
+		"",
+	)
+
+	maxShow := 14
+	start := 0
+	if m.agentPickCur >= maxShow {
+		start = m.agentPickCur - maxShow + 1
+	}
+	end := min(len(filt), start+maxShow)
+	lastProv := ""
+	for i := start; i < end; i++ {
+		am := filt[i]
+		provKey := am.ProviderID
+		if provKey != lastProv {
+			lastProv = provKey
+			grpLabel := am.ProviderID
+			if am.ProviderName != "" && am.ProviderName != am.ProviderID {
+				grpLabel = am.ProviderID + " — " + am.ProviderName
+			}
+			rows = append(rows, styleAccent.Render("  "+grpLabel))
+		}
+		disp := displayModelName(am.ProviderID, am.ID)
+		var line string
+		if multi {
+			box := "[ ]"
+			if m.agentPickSel[am.ID] {
+				box = "[✓]"
+			}
+			defMark := ""
+			if am.ID == m.agentPickDef {
+				defMark = " ★ default"
+			}
+			line = fmt.Sprintf("    %s %s%s", box, disp, defMark)
+		} else {
+			mark := "  "
+			if a.Connected && am.ID == a.CurrentModel {
+				mark = "● "
+			}
+			line = fmt.Sprintf("    %s%s", mark, disp)
+		}
+		if i == m.agentPickCur {
+			rows = append(rows, styleSelected.Width(w-6).Render("▎"+line[1:]))
+		} else if (multi && m.agentPickSel[am.ID]) || (!multi && a.Connected && am.ID == a.CurrentModel) {
+			rows = append(rows, styleOK.Render(line))
+		} else {
+			rows = append(rows, line)
+		}
+	}
+	if len(filt) == 0 {
+		rows = append(rows, styleMuted.Render("  No matching models."))
+	}
+	if multi {
+		rows = append(rows, "", styleMuted.Render("Space check/uncheck · Tab set ★ default · Ctrl+A toggle all · Enter sync · Esc cancel"))
+	} else {
+		rows = append(rows, "", styleMuted.Render("↑/↓ select · Type to filter · Enter sync to "+a.Name+" · Esc cancel"))
+	}
+	return styleCardFocus.Width(w).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+}
+
 func (m *Model) renderAgents() string {
 	w := max(80, m.width-2)
+	modelColW := max(28, w-46)
 	var lines []string
-	lines = append(lines, styleTitle.Render("Agents")+styleMuted.Render(fmt.Sprintf("  (%d active models ready)", len(m.activeModels))))
-	header := fmt.Sprintf("  %-12s %-12s %-12s %-28s %-24s",
-		"AGENT", "STATUS", "PROVIDER", "SELECTED MODEL (←/→)", "CONFIG")
+	lines = append(lines, styleTitle.Render("Agents")+styleMuted.Render(fmt.Sprintf("  (%d active models ready · Enter to pick models & sync)", len(m.activeModels))))
+	header := fmt.Sprintf("  %-13s %-14s %-12s %s",
+		"AGENT", "STATUS", "PROVIDER", "ACTIVE MODEL")
 	lines = append(lines, styleMuted.Render(header))
 
 	for i, a := range m.agents {
+		isMulti := isMultiModelAgent(a.ID)
 		st := "○ not synced"
 		if a.Connected {
 			st = "● synced"
 		} else if a.Drifted {
 			st = "◐ drifted"
+		} else if !a.Installed {
+			st = "○ uninstalled"
 		}
+
 		provStr := "—"
-		modelStr := "(no active models)"
-		if len(m.activeModels) > 0 {
-			idx := m.agentModelIdx[a.ID]
-			if idx >= len(m.activeModels) {
-				idx = 0
+		modelStr := "—"
+		if a.Connected {
+			if p := m.modelProviderID(a.CurrentModel); p != "" {
+				provStr = p
 			}
-			am := m.activeModels[idx]
-			provStr = am.ProviderID
-			if provStr == "" {
-				provStr = am.ProviderName
+			if a.CurrentModel != "" {
+				modelStr = displayModelName(provStr, a.CurrentModel)
+				if isMulti && a.ModelCount > 1 {
+					modelStr += fmt.Sprintf(" (+%d)", a.ModelCount-1)
+				}
 			}
-			modelStr = "‹ " + am.ID + " ›"
+		} else if a.CurrentModel != "" {
+			modelStr = "external: " + a.CurrentModel
 		}
-		row := fmt.Sprintf("  %-12s %-12s %-12s %-28s %-24s",
-			truncate(a.Name, 12), st, truncate(provStr, 12), truncate(modelStr, 28), truncate(shortHome(a.ConfigPath), 24))
+		row := fmt.Sprintf("  %-13s %-14s %-12s %s",
+			truncate(a.Name, 13), truncate(st, 14), truncate(provStr, 12), truncate(modelStr, modelColW))
 		if i == m.agentCursor {
 			lines = append(lines, styleSelected.Width(w-6).Render("▎"+row[1:]))
 		} else {
@@ -1006,8 +1253,11 @@ func (m *Model) renderAgents() string {
 	if len(m.agents) > 0 && m.agentCursor < len(m.agents) {
 		a := m.agents[m.agentCursor]
 		extra := ""
-		if a.ID == "pi" {
-			extra = "\n" + styleMuted.Render("Pi Clean : ") + fmtBool(m.piCleanOnly) + styleMuted.Render("  (press 'c' to toggle hiding other providers)")
+		if len(a.SyncedModels) > 0 {
+			extra += "\n" + styleMuted.Render("Synced   : ") + styleSub.Render(truncate(strings.Join(a.SyncedModels, ", "), max(30, w-16)))
+		}
+		if a.ID == "pi" || a.ID == "omp" {
+			extra += "\n" + styleMuted.Render("Clean    : ") + fmtBool(m.piCleanOnly) + styleMuted.Render("  (press 'c' to toggle hiding other providers)")
 		}
 		cur := a.CurrentModel
 		if cur == "" {
@@ -1017,23 +1267,10 @@ func (m *Model) renderAgents() string {
 		if a.HasBackup {
 			bak = "available (press Shift+R to restore)"
 		}
-		provInfo := "(none)"
-		if len(m.activeModels) > 0 {
-			idx := m.agentModelIdx[a.ID]
-			if idx >= len(m.activeModels) {
-				idx = 0
-			}
-			am := m.activeModels[idx]
-			provInfo = am.ProviderName
-			if provInfo == "" {
-				provInfo = am.ProviderID
-			}
-		}
 		detail = styleCard.Width(w - 2).Render(
-			styleTitle.Render(a.Name) + "\n" +
-				styleMuted.Render("Provider : ") + styleSub.Render(provInfo) + "\n" +
+			styleTitle.Render(a.Name) + styleMuted.Render("  [Enter: select models & sync]") + "\n" +
 				styleMuted.Render("Config   : ") + styleSub.Render(a.ConfigPath) + "\n" +
-				styleMuted.Render("Current  : ") + styleSub.Render(cur) + "\n" +
+				styleMuted.Render("Default  : ") + styleSub.Render(cur) + "\n" +
 				styleMuted.Render("Backup   : ") + styleSub.Render(bak) + extra,
 		)
 	}
@@ -1169,6 +1406,8 @@ func (m *Model) renderFooter() string {
 		} else {
 			hints = "Tab/↑↓ switch field  ·  Ctrl+F fetch models  ·  Ctrl+T show/hide key  ·  Ctrl+S save  ·  Esc cancel"
 		}
+	} else if m.agentPickOpen {
+		hints = "Type to filter  ·  ↑/↓ select model  ·  Enter sync  ·  Esc cancel"
 	} else {
 		switch m.tab {
 		case tabDashboard:
@@ -1176,7 +1415,7 @@ func (m *Model) renderFooter() string {
 		case tabProviders:
 			hints = "a add  ·  e edit  ·  f fetch models  ·  d delete  ·  Space toggle  ·  t/T probe  ·  K/J priority  ·  q quit"
 		case tabAgents:
-			hints = "↑/↓ select  ·  ←/→ pick model  ·  Enter sync  ·  c pi clean  ·  Shift+R restore  ·  q quit"
+			hints = "↑/↓ select agent  ·  Enter pick model & sync  ·  c pi clean  ·  Shift+R restore  ·  q quit"
 		case tabTraffic:
 			hints = "↑/↓ select  ·  Enter inspect  ·  e errors only  ·  r refresh  ·  q quit"
 		case tabSettings:

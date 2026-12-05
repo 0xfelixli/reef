@@ -8,27 +8,31 @@ import (
 	"regexp"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/0xfelixli/reef/internal/config"
 )
 
 type Status struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	ConfigPath   string `json:"config_path"`
-	Installed    bool   `json:"installed"`
-	Connected    bool   `json:"connected"`
-	Drifted      bool   `json:"drifted,omitempty"`
-	CleanMode    bool   `json:"clean_mode,omitempty"`
-	CurrentModel string `json:"current_model,omitempty"`
-	FastModel    string `json:"fast_model,omitempty"`
-	ModelCount   int    `json:"model_count"`
-	HasBackup    bool   `json:"has_backup"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	ConfigPath   string   `json:"config_path"`
+	Installed    bool     `json:"installed"`
+	Connected    bool     `json:"connected"`
+	Drifted      bool     `json:"drifted,omitempty"`
+	CleanMode    bool     `json:"clean_mode,omitempty"`
+	CurrentModel string   `json:"current_model,omitempty"`
+	FastModel    string   `json:"fast_model,omitempty"`
+	ModelCount   int      `json:"model_count"`
+	SyncedModels []string `json:"synced_models,omitempty"`
+	HasBackup    bool     `json:"has_backup"`
 }
 
 type SyncOptions struct {
 	Model     string
 	FastModel string
-	Clean     bool // Pi Agent: replace other providers with only reef
+	Models    []string // Optional explicit subset of models for multi-model agents
+	Clean     bool     // Pi/OMP: replace other providers with only reef
 }
 
 func homeDir() string {
@@ -40,8 +44,13 @@ func codexConfigPath() string    { return filepath.Join(homeDir(), ".codex", "co
 func piModelsPath() string       { return filepath.Join(homeDir(), ".pi", "agent", "models.json") }
 func piSettingsPath() string     { return filepath.Join(homeDir(), ".pi", "agent", "settings.json") }
 func claudeSettingsPath() string { return filepath.Join(homeDir(), ".claude", "settings.json") }
-func opencodeConfigPath() string { return filepath.Join(homeDir(), ".config", "opencode", "opencode.json") }
-func geminiEnvPath() string      { return filepath.Join(homeDir(), ".gemini", ".env") }
+func opencodeConfigPath() string {
+	return filepath.Join(homeDir(), ".config", "opencode", "opencode.json")
+}
+func geminiEnvPath() string  { return filepath.Join(homeDir(), ".gemini", ".env") }
+func fxSettingsPath() string { return filepath.Join(homeDir(), ".fx", "settings.json") }
+func ompModelsPath() string  { return filepath.Join(homeDir(), ".omp", "agent", "models.yml") }
+func ompConfigPath() string  { return filepath.Join(homeDir(), ".omp", "agent", "config.yml") }
 
 func backupPath(p string) string { return p + ".bak-reef" }
 
@@ -71,10 +80,15 @@ func dirExists(p string) bool {
 }
 
 func ListStatus(cfg *config.Config) []Status {
+	if cfg == nil {
+		cfg = config.DefaultConfig()
+	}
 	baseURL := "http://" + cfg.Server.Listen
 	statuses := []Status{
 		inspectCodex(baseURL),
 		inspectPi(baseURL),
+		inspectOmp(baseURL),
+		inspectFx(baseURL),
 		inspectClaude(baseURL),
 		inspectOpenCode(baseURL),
 		inspectGemini(baseURL),
@@ -122,7 +136,9 @@ func inspectPi(baseURL string) Status {
 		var m struct {
 			Providers map[string]struct {
 				BaseURL string `json:"baseUrl"`
-				Models  []any  `json:"models"`
+				Models  []struct {
+					ID string `json:"id"`
+				} `json:"models"`
 			} `json:"providers"`
 		}
 		if json.Unmarshal(data, &m) == nil {
@@ -130,6 +146,11 @@ func inspectPi(baseURL string) Status {
 				if strings.HasPrefix(rp.BaseURL, baseURL) {
 					st.Connected = true
 					st.ModelCount = len(rp.Models)
+					for _, mdl := range rp.Models {
+						if mdl.ID != "" {
+							st.SyncedModels = append(st.SyncedModels, mdl.ID)
+						}
+					}
 				}
 			}
 		}
@@ -200,6 +221,9 @@ func inspectOpenCode(baseURL string) Status {
 			if rp, ok := doc.Provider["reef"]; ok && strings.HasPrefix(rp.Options.BaseURL, baseURL) {
 				st.Connected = strings.HasPrefix(doc.Model, "reef/")
 				st.ModelCount = len(rp.Models)
+				for id := range rp.Models {
+					st.SyncedModels = append(st.SyncedModels, id)
+				}
 			}
 			st.CurrentModel = strings.TrimPrefix(doc.Model, "reef/")
 		}
@@ -240,18 +264,123 @@ func inspectGemini(baseURL string) Status {
 	return st
 }
 
+func inspectFx(baseURL string) Status {
+	p := fxSettingsPath()
+	st := Status{
+		ID:         "fx",
+		Name:       "fx",
+		ConfigPath: p,
+		Installed:  dirExists(filepath.Dir(p)),
+		HasBackup:  fileExists(backupPath(p)),
+	}
+	if data, err := os.ReadFile(p); err == nil {
+		var doc struct {
+			Provider  string            `json:"provider"`
+			Models    map[string]string `json:"models"`
+			Providers map[string]struct {
+				BaseURL       string         `json:"base_url"`
+				ModelMetadata map[string]any `json:"model_metadata"`
+			} `json:"providers"`
+		}
+		if json.Unmarshal(data, &doc) == nil {
+			if rp, ok := doc.Providers["reef"]; ok && strings.HasPrefix(rp.BaseURL, baseURL) && doc.Provider == "reef" {
+				st.Connected = true
+				for m := range rp.ModelMetadata {
+					st.SyncedModels = append(st.SyncedModels, m)
+				}
+				st.ModelCount = len(st.SyncedModels)
+			}
+			if doc.Provider != "" && doc.Models != nil {
+				st.CurrentModel = doc.Models[doc.Provider]
+			}
+		}
+	}
+	return st
+}
+
+func inspectOmp(baseURL string) Status {
+	mp := ompModelsPath()
+	cp := ompConfigPath()
+	st := Status{
+		ID:         "omp",
+		Name:       "OMP",
+		ConfigPath: mp,
+		Installed:  dirExists(filepath.Dir(mp)),
+		HasBackup:  fileExists(backupPath(mp)) || fileExists(backupPath(cp)),
+	}
+	if data, err := os.ReadFile(mp); err == nil {
+		var m struct {
+			Providers map[string]struct {
+				BaseURL string `yaml:"baseUrl"`
+				Models  []struct {
+					ID string `yaml:"id"`
+				} `yaml:"models"`
+			} `yaml:"providers"`
+		}
+		if yaml.Unmarshal(data, &m) == nil {
+			if rp, ok := m.Providers["reef"]; ok && strings.HasPrefix(rp.BaseURL, baseURL) {
+				st.Connected = true
+				st.ModelCount = len(rp.Models)
+				for _, mdl := range rp.Models {
+					if mdl.ID != "" {
+						st.SyncedModels = append(st.SyncedModels, mdl.ID)
+					}
+				}
+			}
+		}
+	}
+	if data, err := os.ReadFile(cp); err == nil {
+		var c struct {
+			ModelRoles map[string]string `yaml:"modelRoles"`
+		}
+		if yaml.Unmarshal(data, &c) == nil {
+			if def := strings.TrimSpace(c.ModelRoles["default"]); def != "" {
+				if strings.HasPrefix(def, "reef/") {
+					st.CurrentModel = strings.TrimPrefix(def, "reef/")
+				} else {
+					st.CurrentModel = def
+					st.Connected = false
+				}
+			}
+		}
+	}
+	return st
+}
+
 // Sync writes reef's gateway endpoint and exposed models directly into the target agent's config.
 func Sync(agentID, defaultModel string, cfg *config.Config, models []string) error {
 	return SyncWithOptions(agentID, SyncOptions{Model: defaultModel}, cfg, models)
 }
 
 func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, models []string) error {
+	if cfg == nil {
+		return fmt.Errorf("config is nil")
+	}
+	agentID = CanonicalID(agentID)
+	targetModels := models
+	if len(opts.Models) > 0 {
+		targetModels = opts.Models
+	}
+	targetModels = normalizeModelList(targetModels)
 	defaultModel := strings.TrimSpace(opts.Model)
-	if defaultModel == "" && len(models) > 0 {
-		defaultModel = models[0]
+	if defaultModel == "" && len(targetModels) > 0 {
+		defaultModel = targetModels[0]
+	}
+	// Ensure defaultModel is included in targetModels when syncing a custom subset
+	if defaultModel != "" && len(opts.Models) > 0 {
+		found := false
+		for _, m := range targetModels {
+			if m == defaultModel {
+				found = true
+				break
+			}
+		}
+		if !found {
+			targetModels = append([]string{defaultModel}, targetModels...)
+		}
 	}
 	tok := config.ResolveSecret(cfg.Server.AuthToken)
-	switch strings.ToLower(agentID) {
+	switch agentID {
 	case "codex":
 		if tok == "" {
 			tok = "rk-codex-local"
@@ -261,8 +390,13 @@ func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, model
 		if tok == "" {
 			tok = "rk-pi-local"
 		}
-		return syncPi(cfg.Server.Listen, tok, defaultModel, models, opts.Clean)
-	case "claude", "claude-code":
+		return syncPi(cfg.Server.Listen, tok, defaultModel, targetModels, opts.Clean)
+	case "omp":
+		if tok == "" {
+			tok = "rk-omp-local"
+		}
+		return syncOmp(cfg.Server.Listen, tok, defaultModel, targetModels, opts.Clean)
+	case "claude":
 		if tok == "" {
 			tok = "rk-claude-local"
 		}
@@ -271,15 +405,49 @@ func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, model
 		if tok == "" {
 			tok = "rk-opencode-local"
 		}
-		return syncOpenCode(cfg.Server.Listen, tok, defaultModel, models)
-	case "gemini", "gemini-cli":
+		return syncOpenCode(cfg.Server.Listen, tok, defaultModel, targetModels)
+	case "gemini":
 		if tok == "" {
 			tok = "rk-gemini-local"
 		}
 		return syncGemini(cfg.Server.Listen, tok, defaultModel)
+	case "fx":
+		hasAuth := strings.TrimSpace(config.ResolveSecret(cfg.Server.AuthToken)) != ""
+		return syncFx(cfg.Server.Listen, hasAuth, defaultModel, targetModels)
 	default:
-		return fmt.Errorf("unsupported agent %q (supported: codex, pi, claude, opencode, gemini)", agentID)
+		return fmt.Errorf("unsupported agent %q (supported: codex, pi, omp, fx, claude, opencode, gemini)", agentID)
 	}
+}
+
+// CanonicalID collapses CLI and product aliases into one agent identifier.
+func CanonicalID(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "claude", "claude-code":
+		return "claude"
+	case "gemini", "gemini-cli":
+		return "gemini"
+	case "omp", "oh-my-pi":
+		return "omp"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeModelList(models []string) []string {
+	seen := make(map[string]struct{}, len(models))
+	out := make([]string, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		if _, ok := seen[model]; ok {
+			continue
+		}
+		seen[model] = struct{}{}
+		out = append(out, model)
+	}
+	return out
 }
 
 func syncCodex(listen, token, defaultModel string) error {
@@ -549,6 +717,138 @@ func syncGemini(listen, token, defaultModel string) error {
 	return os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o600)
 }
 
+func syncFx(listen string, hasAuth bool, defaultModel string, models []string) error {
+	p := fxSettingsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if err := ensureBackup(p); err != nil {
+		return err
+	}
+	doc := map[string]any{}
+	if data, err := os.ReadFile(p); err == nil && len(data) > 0 {
+		_ = json.Unmarshal(data, &doc)
+	}
+	providers, _ := doc["providers"].(map[string]any)
+	if providers == nil {
+		providers = map[string]any{}
+	}
+	authObj := map[string]any{"type": "none"}
+	if hasAuth {
+		authObj = map[string]any{"type": "bearer", "env": "REEF_AUTH_TOKEN"}
+	}
+	meta := map[string]any{}
+	for _, m := range models {
+		meta[m] = map[string]any{"supports_tool_use": true}
+	}
+	if len(meta) == 0 && defaultModel != "" {
+		meta[defaultModel] = map[string]any{"supports_tool_use": true}
+	}
+	providers["reef"] = map[string]any{
+		"protocol":       "openai-chat-completions",
+		"base_url":       fmt.Sprintf("http://%s/v1", listen),
+		"auth":           authObj,
+		"fetch_models":   true,
+		"model_metadata": meta,
+	}
+	doc["providers"] = providers
+
+	modelsMap, _ := doc["models"].(map[string]any)
+	if modelsMap == nil {
+		modelsMap = map[string]any{}
+	}
+	if defaultModel != "" {
+		modelsMap["reef"] = defaultModel
+	}
+	doc["models"] = modelsMap
+	doc["provider"] = "reef"
+
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, append(b, '\n'), 0o600)
+}
+
+func syncOmp(listen, token, defaultModel string, models []string, clean bool) error {
+	mp := ompModelsPath()
+	cp := ompConfigPath()
+	if err := os.MkdirAll(filepath.Dir(mp), 0o755); err != nil {
+		return err
+	}
+	if err := ensureBackup(mp); err != nil {
+		return err
+	}
+	if err := ensureBackup(cp); err != nil {
+		return err
+	}
+
+	// 1. Update ~/.omp/agent/models.yml
+	modelsDoc := map[string]any{}
+	if !clean {
+		if data, err := os.ReadFile(mp); err == nil && len(data) > 0 {
+			_ = yaml.Unmarshal(data, &modelsDoc)
+		}
+	}
+	providersObj, _ := modelsDoc["providers"].(map[string]any)
+	if providersObj == nil || clean {
+		providersObj = map[string]any{}
+	}
+	entries := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		entries = append(entries, map[string]any{
+			"id":            m,
+			"name":          m,
+			"api":           "openai-completions",
+			"input":         []string{"text", "image"},
+			"contextWindow": 128000,
+			"maxTokens":     8192,
+		})
+	}
+	if len(entries) == 0 && defaultModel != "" {
+		entries = append(entries, map[string]any{
+			"id":            defaultModel,
+			"name":          defaultModel,
+			"api":           "openai-completions",
+			"input":         []string{"text", "image"},
+			"contextWindow": 128000,
+			"maxTokens":     8192,
+		})
+	}
+	providersObj["reef"] = map[string]any{
+		"baseUrl": fmt.Sprintf("http://%s/v1", listen),
+		"apiKey":  token,
+		"models":  entries,
+	}
+	modelsDoc["providers"] = providersObj
+	mb, err := yaml.Marshal(modelsDoc)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(mp, mb, 0o600); err != nil {
+		return err
+	}
+
+	// 2. Update ~/.omp/agent/config.yml (preserve theme, composer, dev, etc.)
+	cfgDoc := map[string]any{}
+	if data, err := os.ReadFile(cp); err == nil && len(data) > 0 {
+		_ = yaml.Unmarshal(data, &cfgDoc)
+	}
+	roles, _ := cfgDoc["modelRoles"].(map[string]any)
+	if roles == nil {
+		roles = map[string]any{}
+	}
+	if defaultModel != "" {
+		roles["default"] = "reef/" + defaultModel
+	}
+	cfgDoc["modelRoles"] = roles
+	cb, err := yaml.Marshal(cfgDoc)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cp, cb, 0o600)
+}
+
 func Restore(agentID string) error {
 	restoreFile := func(p string) error {
 		bp := backupPath(p)
@@ -562,7 +862,8 @@ func Restore(agentID string) error {
 		_ = os.Remove(bp)
 		return nil
 	}
-	switch strings.ToLower(agentID) {
+	agentID = CanonicalID(agentID)
+	switch agentID {
 	case "codex":
 		return restoreFile(codexConfigPath())
 	case "pi":
@@ -572,12 +873,21 @@ func Restore(agentID string) error {
 			return err1
 		}
 		return nil
-	case "claude", "claude-code":
+	case "omp":
+		err1 := restoreFile(ompModelsPath())
+		err2 := restoreFile(ompConfigPath())
+		if err1 != nil && err2 != nil {
+			return err1
+		}
+		return nil
+	case "claude":
 		return restoreFile(claudeSettingsPath())
 	case "opencode":
 		return restoreFile(opencodeConfigPath())
-	case "gemini", "gemini-cli":
+	case "gemini":
 		return restoreFile(geminiEnvPath())
+	case "fx":
+		return restoreFile(fxSettingsPath())
 	default:
 		return fmt.Errorf("unsupported agent %q", agentID)
 	}

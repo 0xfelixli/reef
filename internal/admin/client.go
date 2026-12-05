@@ -67,12 +67,13 @@ func (c *Client) Bootstrap(ctx context.Context, window string, onlyErrors bool) 
 	return &out, nil
 }
 
-func (c *Client) SyncAgent(ctx context.Context, id, model, fastModel string, clean bool) ([]agents.Status, error) {
+func (c *Client) SyncAgent(ctx context.Context, id, model, fastModel string, models []string, clean bool) ([]agents.Status, error) {
 	var out []agents.Status
 	err := c.postJSON(ctx, "/api/agents/sync", map[string]any{
 		"id":         id,
 		"model":      model,
 		"fast_model": fastModel,
+		"models":     models,
 		"clean":      clean,
 	}, &out)
 	return out, err

@@ -10,6 +10,20 @@ import (
 	"github.com/0xfelixli/reef/internal/config"
 )
 
+func TestCanonicalID(t *testing.T) {
+	tests := map[string]string{
+		" Claude-Code ": "claude",
+		"gemini-cli":    "gemini",
+		"oh-my-pi":      "omp",
+		"codex":         "codex",
+	}
+	for input, want := range tests {
+		if got := CanonicalID(input); got != want {
+			t.Fatalf("CanonicalID(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestSyncAndRestoreCodexAndPi(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -84,17 +98,26 @@ command = "/usr/local/bin/demo-mcp"
 		t.Fatalf("restored codex mismatch")
 	}
 
-	// Sync OpenCode & Gemini CLI
+	// Sync OpenCode, Gemini CLI & Felix (fx)
 	if err := Sync("opencode", "deepseek-chat", cfg, models); err != nil {
 		t.Fatalf("sync opencode: %v", err)
 	}
 	if err := Sync("gemini", "gemini-2.5-flash", cfg, models); err != nil {
 		t.Fatalf("sync gemini: %v", err)
 	}
+	if err := Sync("fx", "deepseek-chat", cfg, models); err != nil {
+		t.Fatalf("sync fx: %v", err)
+	}
+	if err := SyncWithOptions("omp", SyncOptions{Model: "deepseek-chat", Models: []string{"deepseek-chat"}}, cfg, models); err != nil {
+		t.Fatalf("sync omp: %v", err)
+	}
 	statuses = ListStatus(cfg)
 	for _, st := range statuses {
-		if (st.ID == "opencode" || st.ID == "gemini") && !st.Connected {
+		if (st.ID == "opencode" || st.ID == "gemini" || st.ID == "fx" || st.ID == "omp") && !st.Connected {
 			t.Fatalf("expected %s to report connected: %+v", st.ID, st)
+		}
+		if st.ID == "omp" && st.ModelCount != 1 {
+			t.Fatalf("expected omp to sync only 1 explicitly selected model, got %d", st.ModelCount)
 		}
 	}
 

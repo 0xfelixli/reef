@@ -35,7 +35,6 @@ func TestAllTabsRender(t *testing.T) {
 	m.activeModels = []router.ModelEntry{
 		{ID: "deepseek-chat", ProviderID: "my-relay", ProviderName: "Custom Relay"},
 	}
-	m.syncAgentModelIndices()
 	m.stats = &store.StatsSummary{
 		Requests:      42,
 		InputTokens:   120000,

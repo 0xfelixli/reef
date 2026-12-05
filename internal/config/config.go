@@ -13,6 +13,13 @@ import (
 const (
 	DefaultListen      = "127.0.0.1:8317"
 	DefaultAdminListen = "127.0.0.1:8318"
+
+	RouteModeAuto   = "auto"
+	RouteModeManual = "manual"
+
+	RouteStrategyFailover   = "failover"
+	RouteStrategyRoundRobin = "round-robin"
+	RouteStrategyManual     = "manual"
 )
 
 type ServerConfig struct {
@@ -154,7 +161,7 @@ func DefaultConfig() *Config {
 			HardStop:      false,
 		},
 		Defaults: DefaultsConfig{
-			RouteMode:     "auto",
+			RouteMode:     RouteModeAuto,
 			StartupTab:    0,
 			RetentionDays: 30,
 			LogPayloads:   false,
@@ -210,6 +217,12 @@ func DefaultConfig() *Config {
 }
 
 func (c *Config) Normalize() {
+	if c == nil {
+		return
+	}
+	c.Server.Listen = strings.TrimSpace(c.Server.Listen)
+	c.Server.AdminListen = strings.TrimSpace(c.Server.AdminListen)
+	c.Server.Proxy = strings.TrimSpace(c.Server.Proxy)
 	if c.Server.Listen == "" {
 		c.Server.Listen = DefaultListen
 	}
@@ -219,9 +232,7 @@ func (c *Config) Normalize() {
 	if c.Server.RequestTimeoutSec <= 0 {
 		c.Server.RequestTimeoutSec = 180
 	}
-	if c.Defaults.RouteMode == "" {
-		c.Defaults.RouteMode = "auto"
-	}
+	c.Defaults.RouteMode = NormalizeRouteMode(c.Defaults.RouteMode)
 	if c.Defaults.RetentionDays <= 0 {
 		c.Defaults.RetentionDays = 30
 	}
@@ -233,6 +244,14 @@ func (c *Config) Normalize() {
 	}
 	for i := range c.Providers {
 		p := &c.Providers[i]
+		p.ID = strings.TrimSpace(p.ID)
+		p.Type = strings.ToLower(strings.TrimSpace(p.Type))
+		p.APIKey = strings.TrimSpace(p.APIKey)
+		p.APIKeys = normalizeStrings(p.APIKeys)
+		if p.Type == "" {
+			p.Type = "openai-compat"
+		}
+		p.Name = strings.TrimSpace(p.Name)
 		if p.Name == "" {
 			p.Name = p.ID
 		}
@@ -245,17 +264,91 @@ func (c *Config) Normalize() {
 		if p.BaseURL == "" {
 			p.BaseURL = DefaultBaseURL(p.Type)
 		}
-		p.BaseURL = strings.TrimRight(p.BaseURL, "/")
+		p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+		p.Models = normalizeStrings(p.Models)
+		p.ModelAliases = normalizeAliases(p.ModelAliases)
 	}
+	routes := make(map[string]RouteConfig, len(c.Routes))
 	for k, r := range c.Routes {
-		if r.Strategy == "" {
-			r.Strategy = "failover"
-		}
+		k = strings.TrimSpace(k)
+		r.Strategy = NormalizeRouteStrategy(r.Strategy)
 		if r.ActiveTarget < 0 || r.ActiveTarget >= len(r.Targets) {
 			r.ActiveTarget = 0
 		}
-		c.Routes[k] = r
+		for i := range r.Targets {
+			r.Targets[i].Provider = strings.TrimSpace(r.Targets[i].Provider)
+			r.Targets[i].Model = strings.TrimSpace(r.Targets[i].Model)
+			if r.Targets[i].Weight < 0 {
+				r.Targets[i].Weight = 0
+			}
+		}
+		if k != "" {
+			routes[k] = r
+		}
 	}
+	c.Routes = routes
+}
+
+func NormalizeRouteMode(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), RouteModeManual) {
+		return RouteModeManual
+	}
+	return RouteModeAuto
+}
+
+func NormalizeRouteStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case RouteStrategyManual:
+		return RouteStrategyManual
+	case RouteStrategyRoundRobin:
+		return RouteStrategyRoundRobin
+	default:
+		return RouteStrategyFailover
+	}
+}
+
+func IsRouteStrategy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case RouteStrategyFailover, RouteStrategyRoundRobin, RouteStrategyManual:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+func normalizeAliases(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(values))
+	for upstream, alias := range values {
+		upstream = strings.TrimSpace(upstream)
+		alias = strings.TrimSpace(alias)
+		if upstream != "" && alias != "" {
+			out[upstream] = alias
+		}
+	}
+	return out
 }
 
 func DefaultBaseURL(providerType string) string {
@@ -369,9 +462,39 @@ func MaskSecret(raw string) string {
 
 // Clone returns a deep copy of Config for safe concurrent mutation.
 func (c *Config) Clone() *Config {
-	data, _ := yaml.Marshal(c)
-	var out Config
-	_ = yaml.Unmarshal(data, &out)
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Providers = make([]ProviderConfig, len(c.Providers))
+	for i, provider := range c.Providers {
+		out.Providers[i] = provider
+		out.Providers[i].APIKeys = append([]string(nil), provider.APIKeys...)
+		out.Providers[i].Models = append([]string(nil), provider.Models...)
+		out.Providers[i].Headers = cloneStringMap(provider.Headers)
+		out.Providers[i].ModelAliases = cloneStringMap(provider.ModelAliases)
+	}
+	out.Routes = make(map[string]RouteConfig, len(c.Routes))
+	for name, route := range c.Routes {
+		cloned := route
+		cloned.Targets = append([]RouteTarget(nil), route.Targets...)
+		out.Routes[name] = cloned
+	}
+	out.AgentOverrides = make(map[string]map[string]string, len(c.AgentOverrides))
+	for agent, overrides := range c.AgentOverrides {
+		out.AgentOverrides[agent] = cloneStringMap(overrides)
+	}
 	out.Normalize()
 	return &out
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
 }

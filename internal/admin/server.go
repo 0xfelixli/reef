@@ -18,8 +18,6 @@ import (
 	"github.com/0xfelixli/reef/internal/agents"
 	"github.com/0xfelixli/reef/internal/config"
 	"github.com/0xfelixli/reef/internal/gateway"
-	"github.com/0xfelixli/reef/internal/provider"
-	"github.com/0xfelixli/reef/internal/router"
 	"github.com/0xfelixli/reef/internal/store"
 	"github.com/0xfelixli/reef/internal/version"
 )
@@ -792,12 +790,11 @@ func (s *Server) handleProviderBalance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	st, ok := s.gw.Pool().Get(body.ID)
+	pc, ok := s.gw.Pool().Provider(body.ID)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "provider not found")
 		return
 	}
-	pc := st.Config
 	apiKey, _ := s.gw.Pool().PickAPIKey(pc.ID)
 	if apiKey == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "no API key configured"})
@@ -904,7 +901,7 @@ func (s *Server) handleRouteUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Strategy == "" {
-		body.Strategy = "failover"
+		body.Strategy = config.RouteStrategyFailover
 	}
 	cfg := s.gw.Config()
 	if cfg.Routes == nil {
@@ -997,13 +994,11 @@ func (s *Server) handleRouteStrategy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "route not found")
 		return
 	}
-	switch body.Strategy {
-	case "failover", "round-robin", "manual":
-		rc.Strategy = body.Strategy
-	default:
+	if !config.IsRouteStrategy(body.Strategy) {
 		writeErr(w, http.StatusBadRequest, "strategy must be failover, round-robin, or manual")
 		return
 	}
+	rc.Strategy = config.NormalizeRouteStrategy(body.Strategy)
 	cfg.Routes[body.Name] = rc
 	if err := s.gw.UpdateConfig(cfg, true); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1082,7 +1077,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.gw.Config()
 	if patch.RouteMode != nil {
-		cfg.Defaults.RouteMode = *patch.RouteMode
+		cfg.Defaults.RouteMode = config.NormalizeRouteMode(*patch.RouteMode)
 	}
 	if patch.Proxy != nil {
 		cfg.Server.Proxy = strings.TrimSpace(*patch.Proxy)
@@ -1123,10 +1118,11 @@ func (s *Server) handleAgentSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID        string `json:"id"`
-		Model     string `json:"model"`
-		FastModel string `json:"fast_model"`
-		Clean     bool   `json:"clean"`
+		ID        string   `json:"id"`
+		Model     string   `json:"model"`
+		FastModel string   `json:"fast_model"`
+		Models    []string `json:"models"`
+		Clean     bool     `json:"clean"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1136,6 +1132,7 @@ func (s *Server) handleAgentSync(w http.ResponseWriter, r *http.Request) {
 	if err := agents.SyncWithOptions(body.ID, agents.SyncOptions{
 		Model:     body.Model,
 		FastModel: body.FastModel,
+		Models:    body.Models,
 		Clean:     body.Clean,
 	}, s.gw.ConfigSnapshot(), models); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -1205,9 +1202,3 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
 }
-
-// Keep unused imports clean for type clarity
-var (
-	_ provider.Snapshot
-	_ router.RouteInfo
-)

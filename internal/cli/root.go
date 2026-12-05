@@ -226,7 +226,7 @@ func NewRootCmd() *cobra.Command {
 
 	// env
 	root.AddCommand(&cobra.Command{
-		Use:   "env <claude|codex|pi|opencode|gemini>",
+		Use:   "env <claude|codex|pi|omp|fx|opencode|gemini>",
 		Short: "Print shell exports to point an agent at reef",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -244,7 +244,7 @@ func NewRootCmd() *cobra.Command {
 			case "claude", "claude-code":
 				fmt.Printf("export ANTHROPIC_BASE_URL=%q\n", base)
 				fmt.Printf("export ANTHROPIC_AUTH_TOKEN=%q\n", tok)
-			case "codex", "openai", "pi":
+			case "codex", "openai", "pi", "omp":
 				fmt.Printf("export OPENAI_BASE_URL=%q\n", base+"/v1")
 				fmt.Printf("export OPENAI_API_KEY=%q\n", tok)
 			case "opencode":
@@ -255,8 +255,11 @@ func NewRootCmd() *cobra.Command {
 			case "gemini":
 				fmt.Printf("export GEMINI_API_BASE_URL=%q\n", base)
 				fmt.Printf("export GEMINI_API_KEY=%q\n", tok)
+			case "fx":
+				fmt.Printf("export REEF_AUTH_TOKEN=%q\n", tok)
+				fmt.Printf("# Run `reef sync fx` to configure ~/.fx/settings.json\n")
 			default:
-				return fmt.Errorf("unknown agent %q (supported: claude, codex, pi, opencode, gemini)", agent)
+				return fmt.Errorf("unknown agent %q (supported: claude, codex, pi, omp, fx, opencode, gemini)", agent)
 			}
 			return nil
 		},
@@ -266,7 +269,7 @@ func NewRootCmd() *cobra.Command {
 	var syncModel string
 	var syncRestore bool
 	syncCmd := &cobra.Command{
-		Use:   "sync <codex|pi|claude|opencode|gemini>",
+		Use:   "sync <codex|pi|omp|claude|fx|opencode|gemini>",
 		Short: "Write reef gateway & models directly into an agent's config file (with automatic backup)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

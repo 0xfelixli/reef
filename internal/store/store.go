@@ -293,6 +293,10 @@ FROM requests WHERE ts_ms >= ?`, sinceMs).Scan(
 }
 
 func (s *Store) groupStats(ctx context.Context, col string, sinceMs int64) ([]GroupStat, error) {
+	column, ok := groupColumn(col)
+	if !ok {
+		return nil, fmt.Errorf("unsupported stats group %q", col)
+	}
 	q := fmt.Sprintf(`
 SELECT
 	%s,
@@ -307,7 +311,7 @@ FROM requests
 WHERE ts_ms >= ?
 GROUP BY %s
 ORDER BY SUM(cost_usd) DESC, COUNT(*) DESC
-LIMIT 20`, col, col)
+LIMIT 20`, column, column)
 
 	rows, err := s.db.QueryContext(ctx, q, sinceMs)
 	if err != nil {
@@ -326,6 +330,19 @@ LIMIT 20`, col, col)
 		out = append(out, g)
 	}
 	return out, rows.Err()
+}
+
+func groupColumn(name string) (string, bool) {
+	switch name {
+	case "agent":
+		return "agent", true
+	case "provider_id":
+		return "provider_id", true
+	case "requested_model":
+		return "requested_model", true
+	default:
+		return "", false
+	}
 }
 
 func (s *Store) recentSparkline(ctx context.Context, buckets int, step time.Duration) ([]int64, error) {

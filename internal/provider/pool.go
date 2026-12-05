@@ -109,7 +109,12 @@ func (p *Pool) Reload(cfg *config.Config) {
 			timeout = time.Duration(pc.TimeoutSec) * time.Second
 		}
 		if prev, ok := p.providers[pc.ID]; ok {
+			keysChanged := !sameStrings(prev.Config.EffectiveAPIKeys(), pc.EffectiveAPIKeys())
 			prev.Config = pc
+			if keysChanged {
+				prev.keyCooldowns = nil
+				prev.keyCursor = 0
+			}
 			if prev.Client == nil || prev.clientProxy != proxyURL || prev.clientTimeout != timeout {
 				if prev.Client != nil {
 					prev.Client.CloseIdleConnections()
@@ -164,11 +169,16 @@ func buildHTTPClient(proxyRaw string, headerTimeout time.Duration) *http.Client 
 	return &http.Client{Transport: tr}
 }
 
-func (p *Pool) Get(id string) (*RuntimeState, bool) {
+// Provider returns a snapshot of a provider's static configuration.
+// Runtime state stays owned by the pool and cannot escape its lock.
+func (p *Pool) Provider(id string) (config.ProviderConfig, bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	st, ok := p.providers[id]
-	return st, ok
+	if !ok {
+		return config.ProviderConfig{}, false
+	}
+	return cloneProviderConfig(st.Config), true
 }
 
 func (p *Pool) HTTPClient(id string) *http.Client {
@@ -426,8 +436,8 @@ func (p *Pool) Snapshots() []Snapshot {
 			BalanceText:      st.BalanceText,
 			Enabled:          st.Config.Enabled,
 			Proxy:            st.Config.Proxy,
-			Models:           st.Config.Models,
-			ModelAliases:     st.Config.ModelAliases,
+			Models:           append([]string(nil), st.Config.Models...),
+			ModelAliases:     cloneStringMap(st.Config.ModelAliases),
 			State:            state,
 			CooldownSec:      cdSec,
 			ConsecutiveFails: st.ConsecutiveFails,
@@ -447,11 +457,10 @@ func (p *Pool) Snapshots() []Snapshot {
 
 // Probe tests reachability & latency of a provider without spending tokens.
 func (p *Pool) Probe(ctx context.Context, id string) (int64, int, error) {
-	st, ok := p.Get(id)
+	pc, ok := p.Provider(id)
 	if !ok {
 		return 0, 0, fmt.Errorf("provider %q not found", id)
 	}
-	pc := st.Config
 	apiKey, _ := p.PickAPIKey(id)
 
 	probeURL := pc.BaseURL + "/models"
@@ -518,4 +527,35 @@ func truncateStr(s string, max int) string {
 		return s
 	}
 	return s[:max] + "…"
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneProviderConfig(in config.ProviderConfig) config.ProviderConfig {
+	in.APIKeys = append([]string(nil), in.APIKeys...)
+	in.Models = append([]string(nil), in.Models...)
+	in.Headers = cloneStringMap(in.Headers)
+	in.ModelAliases = cloneStringMap(in.ModelAliases)
+	return in
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }

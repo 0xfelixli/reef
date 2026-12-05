@@ -656,7 +656,7 @@
       <div class="hd">
         <div>
           <h1>Agents</h1>
-          <p>Sync your active models directly into Codex CLI, Pi Agent, Claude Code, OpenCode, and Gemini CLI. Original configs are backed up automatically.</p>
+          <p>Sync your active models directly into Codex CLI, Pi Agent, OMP, fx, Claude Code, OpenCode, and Gemini CLI. Original configs are backed up automatically.</p>
         </div>
         <div class="actions">
           <button class="btn" onclick="refreshAll(true)">Refresh</button>
@@ -1243,14 +1243,15 @@ function buildModelOptionsHTML(selectedVal, emptyLabel = '') {
     const label = (m.provider_name && m.provider_name !== m.provider_id)
       ? `${m.provider_id} — ${m.provider_name}`
       : (m.provider_id || m.provider_name || 'Provider');
-    if (!groups.has(key)) groups.set(key, { label, ids: [] });
+    if (!groups.has(key)) groups.set(key, { provID: m.provider_id || '', label, ids: [] });
     groups.get(key).ids.push(m.id);
   }
   let html = emptyLabel ? `<option value="">${esc(emptyLabel)}</option>` : '';
-  for (const { label, ids } of groups.values()) {
-    html += `<optgroup label="${esc(label)}">${ids.map(id =>
-      `<option value="${esc(id)}" ${id === selectedVal ? 'selected' : ''}>${esc(id)}</option>`
-    ).join('')}</optgroup>`;
+  for (const { provID, label, ids } of groups.values()) {
+    html += `<optgroup label="${esc(label)}">${ids.map(id => {
+      const disp = (provID && id.startsWith(provID + '/')) ? id.slice(provID.length + 1) : id;
+      return `<option value="${esc(id)}" ${id === selectedVal ? 'selected' : ''}>${esc(disp)}</option>`;
+    }).join('')}</optgroup>`;
   }
   return html;
 }
@@ -1265,6 +1266,12 @@ function agentIconSVG(id) {
   }
   if (id === 'pi') {
     return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M9 7v10"/><path d="M15 7v8a2 2 0 0 0 2 2h1"/></svg>`;
+  }
+  if (id === 'omp') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M9 9h6M10.5 9v6M13.5 9v5a1 1 0 0 0 1 1"/></svg>`;
+  }
+  if (id === 'fx') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/><path d="M15 5l5 5-5 5"/></svg>`;
   }
   if (id === 'opencode') {
     return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
@@ -1298,11 +1305,36 @@ function modelProviderLabel(modelID) {
   return m.provider_id || m.provider_name || '';
 }
 
+const isMultiAgent = (id) => id === 'pi' || id === 'omp' || id === 'opencode' || id === 'fx';
+
+function getAgentSelectedModels(a) {
+  const draft = state.agentDrafts[a.id];
+  if (draft?.models) return draft.models;
+  if (a.connected && a.synced_models?.length) return [...a.synced_models];
+  return state.activeModels.map(m => m.id);
+}
+
+function toggleAgentModelChip(agentID, modelID) {
+  const a = state.agents.find(x => x.id === agentID);
+  if (!a) return;
+  const cur = new Set(getAgentSelectedModels(a));
+  if (cur.has(modelID)) {
+    if (cur.size <= 1) { toast('Keep at least 1 model selected', true); return; }
+    cur.delete(modelID);
+  } else {
+    cur.add(modelID);
+  }
+  state.agentDrafts[agentID] = { ...(state.agentDrafts[agentID] || {}), models: Array.from(cur) };
+  renderAgents();
+}
+
 function onAgentControlChange(id) {
   const el = document.getElementById('agentModel-' + id);
   const fastEl = document.getElementById('agentFast-' + id);
   const cleanEl = document.getElementById('agentClean-' + id);
+  const prev = state.agentDrafts[id] || {};
   state.agentDrafts[id] = {
+    ...prev,
     model: el ? el.value : '',
     fast: fastEl ? fastEl.value : '',
     clean: cleanEl ? cleanEl.checked : undefined,
@@ -1323,16 +1355,18 @@ function onAgentControlChange(id) {
   const btn = document.getElementById('agentSyncBtn-' + id);
   if (!a || !btn) return;
   const isDirty = isAgentDirty(a, state.agentDrafts[id]);
-  const isMulti = a.id === 'pi' || a.id === 'opencode';
-  const outdated = a.connected && isMulti && a.model_count !== state.activeModels.length;
-  const needsAction = !a.connected || a.drifted || outdated || isDirty;
+  const needsAction = !a.connected || a.drifted || isDirty;
   btn.className = 'btn btn-sm ' + (needsAction ? 'btn-primary' : '');
-  btn.textContent = !a.connected ? 'Sync' : (outdated || isDirty ? 'Update' : 'Re-sync');
+  btn.textContent = !a.connected ? 'Sync' : (isDirty ? 'Update' : 'Re-sync');
 }
 
 function isAgentDirty(a, draft) {
   if (!draft || !a.connected) return false;
   if (draft.model && draft.model !== a.current_model) return true;
+  if (draft.models) {
+    const prev = new Set(a.synced_models || []);
+    if (draft.models.length !== prev.size || draft.models.some(m => !prev.has(m))) return true;
+  }
   if (a.id === 'claude' && draft.fast !== undefined && draft.fast !== (a.fast_model || '')) return true;
   if (a.id === 'pi' && draft.clean !== undefined && draft.clean !== !!a.clean_mode) return true;
   return false;
@@ -1349,13 +1383,10 @@ function renderAgents() {
   const ordered = [...state.agents].sort((x, y) => rank(x) - rank(y));
 
   listEl.innerHTML = ordered.map(a => {
-    const isMulti = a.id === 'pi' || a.id === 'opencode';
-    const outdated = a.connected && isMulti && activeCount > 0 && a.model_count !== activeCount;
+    const isMulti = isMultiAgent(a.id);
 
     let badge = '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>';
-    if (a.connected && outdated) {
-      badge = `<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Update available</span>`;
-    } else if (a.connected) {
+    if (a.connected) {
       badge = '<span style="font-size:12px;font-weight:500;color:var(--green)"><span class="dot"></span>Synced</span>';
     } else if (a.drifted) {
       badge = '<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Drifted</span>';
@@ -1365,10 +1396,8 @@ function renderAgents() {
 
     const sp = shortPath(a.config_path);
     let metaLine = '';
-    if (a.connected && outdated) {
-      metaLine = `<div class="agent-meta" style="color:var(--amber)">${a.model_count} → ${activeCount} models ready to sync</div>`;
-    } else if (a.connected && isMulti) {
-      metaLine = `<div class="agent-meta muted">${a.model_count} models synced</div>`;
+    if (a.connected && isMulti) {
+      metaLine = `<div class="agent-meta muted">${a.model_count} model${a.model_count === 1 ? '' : 's'} synced</div>`;
     } else if (!a.connected && a.current_model) {
       metaLine = `<div class="agent-meta muted">External: <span class="mono">${esc(a.current_model)}</span></div>`;
     }
@@ -1377,8 +1406,8 @@ function renderAgents() {
     const draft = state.agentDrafts[a.id];
     const cleanChecked = draft?.clean !== undefined ? draft.clean : (a.connected ? !!a.clean_mode : true);
     const isDirty = isAgentDirty(a, draft);
-    const needsAction = !a.connected || a.drifted || outdated || isDirty;
-    const btnLabel = !a.connected ? 'Sync' : (outdated || isDirty ? 'Update' : 'Re-sync');
+    const needsAction = !a.connected || a.drifted || isDirty;
+    const btnLabel = !a.connected ? 'Sync' : (isDirty ? 'Update' : 'Re-sync');
 
     let controlsHTML = '';
     if (activeCount === 0) {
@@ -1393,6 +1422,19 @@ function renderAgents() {
           </div>
           <select id="agentModel-${a.id}" class="input mono" onchange="onAgentControlChange('${a.id}')">${buildModelOptionsHTML(selectedModel)}</select>
         </div>`;
+      if (isMulti) {
+        const selSet = new Set(getAgentSelectedModels(a));
+        const chips = state.activeModels.map(m => {
+          const on = selSet.has(m.id);
+          const disp = (m.provider_id && m.id.startsWith(m.provider_id + '/')) ? `${m.provider_id}:${m.id.slice(m.provider_id.length + 1)}` : m.id;
+          return `<button type="button" class="m-opt ${on ? 'on' : ''}" style="padding:3px 7px;font-size:11px" onclick="toggleAgentModelChip('${escJS(a.id)}','${escJS(m.id)}')" title="${esc(m.provider_id || '')}">${on ? '✓ ' : ''}${esc(disp)}</button>`;
+        }).join('');
+        controlsHTML += `
+          <div>
+            <div class="agent-field-hd"><span>Synced models (${selSet.size}/${activeCount})</span></div>
+            <div style="display:flex;flex-wrap:wrap;gap:5px">${chips}</div>
+          </div>`;
+      }
       if (a.id === 'claude') {
         const curFast = draft?.fast !== undefined ? draft.fast : (a.connected && activeIDs.has(a.fast_model) ? a.fast_model : '');
         const fastProvLbl = modelProviderLabel(curFast);
@@ -1405,11 +1447,11 @@ function renderAgents() {
             <select id="agentFast-${a.id}" class="input mono" onchange="onAgentControlChange('${a.id}')">${buildModelOptionsHTML(curFast, 'Same as default')}</select>
           </div>`;
       }
-      if (a.id === 'pi') {
+      if (a.id === 'pi' || a.id === 'omp') {
         controlsHTML += `
           <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12.5px;padding-top:2px">
-            <span class="text-2">Only show reef models (${activeCount})</span>
-            <span class="switch"><input type="checkbox" id="agentClean-pi" ${cleanChecked ? 'checked' : ''} onchange="onAgentControlChange('pi')" /><span class="slider"></span></span>
+            <span class="text-2">Only show reef provider</span>
+            <span class="switch"><input type="checkbox" id="agentClean-${a.id}" ${cleanChecked ? 'checked' : ''} onchange="onAgentControlChange('${a.id}')" /><span class="slider"></span></span>
           </label>`;
       }
     }
@@ -1880,12 +1922,16 @@ async function syncAgent(id) {
   const el = document.getElementById('agentModel-' + id);
   const fastEl = document.getElementById('agentFast-' + id);
   const cleanEl = document.getElementById('agentClean-' + id);
+  const a = state.agents.find(x => x.id === id);
   const payload = {
     id,
     model: el ? el.value.trim() : '',
     fast_model: fastEl ? fastEl.value.trim() : '',
     clean: cleanEl ? cleanEl.checked : false,
   };
+  if (a && isMultiAgent(id)) {
+    payload.models = getAgentSelectedModels(a);
+  }
   try {
     await api('/api/agents/sync', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
     delete state.agentDrafts[id];

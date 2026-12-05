@@ -37,6 +37,9 @@ type Gateway struct {
 }
 
 func New(cfg *config.Config, cfgPath string, st *store.Store) *Gateway {
+	if cfg == nil {
+		cfg = config.DefaultConfig()
+	}
 	cloned := cfg.Clone()
 	pool := provider.NewPool(cloned)
 	rt := router.New(cloned, pool)
@@ -75,25 +78,28 @@ func (g *Gateway) Config() *config.Config {
 	return g.cfg.Load().Clone()
 }
 
-func (g *Gateway) ConfigPath() string { return g.cfgPath }
-func (g *Gateway) Pool() *provider.Pool { return g.pool }
+func (g *Gateway) ConfigPath() string     { return g.cfgPath }
+func (g *Gateway) Pool() *provider.Pool   { return g.pool }
 func (g *Gateway) Router() *router.Router { return g.router }
-func (g *Gateway) Store() *store.Store { return g.store }
-func (g *Gateway) Hub() *EventHub { return g.hub }
-func (g *Gateway) ActiveRequests() int64 { return g.activeReqs.Load() }
-func (g *Gateway) StartedAt() time.Time { return g.startedAt }
+func (g *Gateway) Store() *store.Store    { return g.store }
+func (g *Gateway) Hub() *EventHub         { return g.hub }
+func (g *Gateway) ActiveRequests() int64  { return g.activeReqs.Load() }
+func (g *Gateway) StartedAt() time.Time   { return g.startedAt }
 
 func (g *Gateway) UpdateConfig(next *config.Config, persist bool) error {
+	if next == nil {
+		return fmt.Errorf("config is nil")
+	}
 	next = next.Clone()
 	next.Normalize()
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if persist && g.cfgPath != "" {
 		if err := config.Save(g.cfgPath, next); err != nil {
 			return err
 		}
 	}
-	g.mu.Lock()
 	g.cfg.Store(next)
-	g.mu.Unlock()
 	g.pool.Reload(next)
 	g.router.Reload(next)
 	g.hub.Publish(Event{Type: "config"})
@@ -250,32 +256,9 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 				usage, respPreview, streamErr := writeUpstreamResponse(w, resp, inProto, translateMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
 				_ = resp.Body.Close()
 
-				rec := &store.RequestRecord{
-					Timestamp:        reqStart,
-					Agent:            agent,
-					Protocol:         inProto,
-					RequestedModel:   requestedModel,
-					ResolvedModel:    cand.UpstreamModel,
-					ProviderID:       cand.Provider.ID,
-					StatusCode:       resp.StatusCode,
-					Stream:           isStream,
-					TTFTMs:           ttftMs,
-					LatencyMs:        time.Since(reqStart).Milliseconds(),
-					InputTokens:      usage.InputTokens,
-					OutputTokens:     usage.OutputTokens,
-					CacheReadTokens:  usage.CacheReadTokens,
-					CacheWriteTokens: usage.CacheWriteTokens,
-					CostUSD:          calcProviderCost(cand.UpstreamModel, requestedModel, cand.Provider.PriceMultiplier, usage),
-					Retries:          attempt + keyTry,
-					FailoverTrace:    strings.Join(trace, " -> "),
-				}
-				if streamErr != nil {
-					rec.ErrorMsg = streamErr.Error()
-				}
-				if cfg.Defaults.LogPayloads {
-					rec.RequestPreview = truncatePreview(string(rawBody), 500)
-					rec.ResponsePreview = truncatePreview(respPreview, 500)
-				}
+				rec := g.newRequestRecord(reqStart, agent, inProto, requestedModel, cand,
+					resp.StatusCode, isStream, ttftMs, attempt+keyTry, trace, usage, streamErr,
+					rawBody, respPreview, cfg.Defaults.LogPayloads)
 				g.recordAndPublish(rec)
 				return
 			}
@@ -295,32 +278,10 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 							g.pool.MarkSuccess(cand.Provider.ID, fbTTFT)
 							usage, respPreview, streamErr := writeUpstreamResponse(w, fbResp, inProto, fbMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
 							_ = fbResp.Body.Close()
-							rec := &store.RequestRecord{
-								Timestamp:        reqStart,
-								Agent:            agent,
-								Protocol:         inProto,
-								RequestedModel:   requestedModel,
-								ResolvedModel:    cand.UpstreamModel,
-								ProviderID:       cand.Provider.ID,
-								StatusCode:       fbResp.StatusCode,
-								Stream:           isStream,
-								TTFTMs:           fbTTFT,
-								LatencyMs:        time.Since(reqStart).Milliseconds(),
-								InputTokens:      usage.InputTokens,
-								OutputTokens:     usage.OutputTokens,
-								CacheReadTokens:  usage.CacheReadTokens,
-								CacheWriteTokens: usage.CacheWriteTokens,
-								CostUSD:          calcProviderCost(cand.UpstreamModel, requestedModel, cand.Provider.PriceMultiplier, usage),
-								Retries:          attempt + keyTry,
-								FailoverTrace:    strings.Join(append(trace, cand.Provider.ID+":responses->chat"), " -> "),
-							}
-							if streamErr != nil {
-								rec.ErrorMsg = streamErr.Error()
-							}
-							if cfg.Defaults.LogPayloads {
-								rec.RequestPreview = truncatePreview(string(rawBody), 500)
-								rec.ResponsePreview = truncatePreview(respPreview, 500)
-							}
+							rec := g.newRequestRecord(reqStart, agent, inProto, requestedModel, cand,
+								fbResp.StatusCode, isStream, fbTTFT, attempt+keyTry,
+								append(trace, cand.Provider.ID+":responses->chat"), usage, streamErr,
+								rawBody, respPreview, cfg.Defaults.LogPayloads)
 							g.recordAndPublish(rec)
 							return
 						}
@@ -406,6 +367,50 @@ func (g *Gateway) recordAndPublish(rec *store.RequestRecord) {
 		cancel()
 	}
 	g.hub.Publish(Event{Type: "request", Request: rec})
+}
+
+func (g *Gateway) newRequestRecord(
+	startedAt time.Time,
+	agent, protocolName, requestedModel string,
+	cand router.Candidate,
+	statusCode int,
+	stream bool,
+	ttftMs int64,
+	retries int,
+	trace []string,
+	usage protocol.Usage,
+	responseErr error,
+	requestBody []byte,
+	responsePreview string,
+	logPayloads bool,
+) *store.RequestRecord {
+	record := &store.RequestRecord{
+		Timestamp:        startedAt,
+		Agent:            agent,
+		Protocol:         protocolName,
+		RequestedModel:   requestedModel,
+		ResolvedModel:    cand.UpstreamModel,
+		ProviderID:       cand.Provider.ID,
+		StatusCode:       statusCode,
+		Stream:           stream,
+		TTFTMs:           ttftMs,
+		LatencyMs:        time.Since(startedAt).Milliseconds(),
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		CacheReadTokens:  usage.CacheReadTokens,
+		CacheWriteTokens: usage.CacheWriteTokens,
+		CostUSD:          calcProviderCost(cand.UpstreamModel, requestedModel, cand.Provider.PriceMultiplier, usage),
+		Retries:          retries,
+		FailoverTrace:    strings.Join(trace, " -> "),
+	}
+	if responseErr != nil {
+		record.ErrorMsg = responseErr.Error()
+	}
+	if logPayloads {
+		record.RequestPreview = truncatePreview(string(requestBody), 500)
+		record.ResponsePreview = truncatePreview(responsePreview, 500)
+	}
+	return record
 }
 
 const (

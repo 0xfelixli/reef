@@ -60,6 +60,12 @@ type sseEventMsg struct {
 
 type sseClosedMsg struct{}
 
+type fetchModelsMsg struct {
+	models []string
+	ttftMs int64
+	err    string
+}
+
 type StartDaemonFunc func() error
 
 type Model struct {
@@ -248,6 +254,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setToast(msg.toast, msg.isErr)
 		return m, m.fetchStateCmd()
 
+	case fetchModelsMsg:
+		m.form.fetching = false
+		if msg.err != "" {
+			m.form.fetchStatus = "Fetch failed: " + msg.err
+			m.setToast("Fetch failed: "+msg.err, true)
+			return m, nil
+		}
+		m.form.fetched = msg.models
+		m.form.fetchStatus = fmt.Sprintf("Connected (%dms) — %d models fetched", msg.ttftMs, len(msg.models))
+		if len(msg.models) > 0 {
+			m.form.openPicker()
+			m.setToast(fmt.Sprintf("Fetched %d models — Space to toggle, Enter to apply", len(msg.models)), false)
+		} else {
+			m.setToast(fmt.Sprintf("Connected (%dms), no models returned", msg.ttftMs), false)
+		}
+		return m, nil
+
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionRelease && msg.Button == tea.MouseButtonLeft {
 			for i := range tabNames {
@@ -261,6 +284,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	default:
+		if m.form.open {
+			var cmd tea.Cmd
+			if m.form.pickMode {
+				m.form.filterInput, cmd = m.form.filterInput.Update(msg)
+			} else {
+				m.form.inputs[m.form.focus], cmd = m.form.inputs[m.form.focus].Update(msg)
+			}
+			return m, cmd
+		}
 	}
 	return m, nil
 }
@@ -488,15 +522,25 @@ func (m *Model) handleProvidersKey(k string) (tea.Model, tea.Cmd) {
 			return actionDoneMsg{toast: p.ID + " priority lowered"}
 		}
 	case "a":
-		m.form = newProviderForm(nil)
-		return m, nil
+		var cmd tea.Cmd
+		m.form, cmd = newProviderForm(nil)
+		return m, cmd
 	case "e":
 		if len(m.providers) == 0 {
 			return m, nil
 		}
 		p := m.providers[m.provCursor]
-		m.form = newProviderForm(&p)
-		return m, nil
+		var cmd tea.Cmd
+		m.form, cmd = newProviderForm(&p)
+		return m, cmd
+	case "f":
+		if len(m.providers) == 0 {
+			return m, nil
+		}
+		p := m.providers[m.provCursor]
+		var cmd tea.Cmd
+		m.form, cmd = newProviderForm(&p)
+		return m, tea.Batch(cmd, m.fetchDraftModelsCmd())
 	case "d":
 		if len(m.providers) == 0 {
 			return m, nil
@@ -693,6 +737,8 @@ func (m *Model) View() string {
 	var body string
 	if !m.online {
 		body = m.renderOffline()
+	} else if m.form.open {
+		body = m.renderProviderForm()
 	} else {
 		switch m.tab {
 		case tabDashboard:
@@ -921,8 +967,8 @@ func (m *Model) renderAgents() string {
 	w := max(80, m.width-2)
 	var lines []string
 	lines = append(lines, styleTitle.Render("Agents")+styleMuted.Render(fmt.Sprintf("  (%d active models ready)", len(m.activeModels))))
-	header := fmt.Sprintf("  %-14s %-12s %-30s %-26s",
-		"AGENT", "STATUS", "SELECTED MODEL (←/→)", "CONFIG")
+	header := fmt.Sprintf("  %-12s %-12s %-12s %-28s %-24s",
+		"AGENT", "STATUS", "PROVIDER", "SELECTED MODEL (←/→)", "CONFIG")
 	lines = append(lines, styleMuted.Render(header))
 
 	for i, a := range m.agents {
@@ -932,16 +978,22 @@ func (m *Model) renderAgents() string {
 		} else if a.Drifted {
 			st = "◐ drifted"
 		}
+		provStr := "—"
 		modelStr := "(no active models)"
 		if len(m.activeModels) > 0 {
 			idx := m.agentModelIdx[a.ID]
 			if idx >= len(m.activeModels) {
 				idx = 0
 			}
-			modelStr = "‹ " + m.activeModels[idx].ID + " ›"
+			am := m.activeModels[idx]
+			provStr = am.ProviderID
+			if provStr == "" {
+				provStr = am.ProviderName
+			}
+			modelStr = "‹ " + am.ID + " ›"
 		}
-		row := fmt.Sprintf("  %-14s %-12s %-30s %-26s",
-			truncate(a.Name, 14), st, truncate(modelStr, 30), truncate(shortHome(a.ConfigPath), 26))
+		row := fmt.Sprintf("  %-12s %-12s %-12s %-28s %-24s",
+			truncate(a.Name, 12), st, truncate(provStr, 12), truncate(modelStr, 28), truncate(shortHome(a.ConfigPath), 24))
 		if i == m.agentCursor {
 			lines = append(lines, styleSelected.Width(w-6).Render("▎"+row[1:]))
 		} else {
@@ -965,8 +1017,21 @@ func (m *Model) renderAgents() string {
 		if a.HasBackup {
 			bak = "available (press Shift+R to restore)"
 		}
+		provInfo := "(none)"
+		if len(m.activeModels) > 0 {
+			idx := m.agentModelIdx[a.ID]
+			if idx >= len(m.activeModels) {
+				idx = 0
+			}
+			am := m.activeModels[idx]
+			provInfo = am.ProviderName
+			if provInfo == "" {
+				provInfo = am.ProviderID
+			}
+		}
 		detail = styleCard.Width(w - 2).Render(
 			styleTitle.Render(a.Name) + "\n" +
+				styleMuted.Render("Provider : ") + styleSub.Render(provInfo) + "\n" +
 				styleMuted.Render("Config   : ") + styleSub.Render(a.ConfigPath) + "\n" +
 				styleMuted.Render("Current  : ") + styleSub.Render(cur) + "\n" +
 				styleMuted.Render("Backup   : ") + styleSub.Render(bak) + extra,
@@ -1098,17 +1163,25 @@ func (m *Model) renderFooter() string {
 		}
 	}
 	var hints string
-	switch m.tab {
-	case tabDashboard:
-		hints = "1-5 tabs  ·  w window  ·  m mode  ·  t probe all  ·  c clear cooldown  ·  r refresh  ·  q quit"
-	case tabProviders:
-		hints = "a add  ·  e edit  ·  d delete  ·  Space toggle  ·  t/T probe  ·  c clear cd  ·  K/J priority  ·  q quit"
-	case tabAgents:
-		hints = "↑/↓ select  ·  ←/→ pick model  ·  Enter sync  ·  c pi clean  ·  Shift+R restore  ·  q quit"
-	case tabTraffic:
-		hints = "↑/↓ select  ·  Enter inspect  ·  e errors only  ·  r refresh  ·  q quit"
-	case tabSettings:
-		hints = "↑/↓ select  ·  Space/Enter toggle  ·  q quit"
+	if m.form.open {
+		if m.form.pickMode {
+			hints = "Type to filter  ·  ↑/↓ move  ·  Space toggle model  ·  Enter/Esc done  ·  Ctrl+S save"
+		} else {
+			hints = "Tab/↑↓ switch field  ·  Ctrl+F fetch models  ·  Ctrl+T show/hide key  ·  Ctrl+S save  ·  Esc cancel"
+		}
+	} else {
+		switch m.tab {
+		case tabDashboard:
+			hints = "1-5 tabs  ·  w window  ·  m mode  ·  t probe all  ·  c clear cooldown  ·  r refresh  ·  q quit"
+		case tabProviders:
+			hints = "a add  ·  e edit  ·  f fetch models  ·  d delete  ·  Space toggle  ·  t/T probe  ·  K/J priority  ·  q quit"
+		case tabAgents:
+			hints = "↑/↓ select  ·  ←/→ pick model  ·  Enter sync  ·  c pi clean  ·  Shift+R restore  ·  q quit"
+		case tabTraffic:
+			hints = "↑/↓ select  ·  Enter inspect  ·  e errors only  ·  r refresh  ·  q quit"
+		case tabSettings:
+			hints = "↑/↓ select  ·  Space/Enter toggle  ·  q quit"
+		}
 	}
 	if toast != "" {
 		return toast + "\n" + styleFooter.Render(hints)

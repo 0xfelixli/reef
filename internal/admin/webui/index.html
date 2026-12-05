@@ -277,6 +277,23 @@
     font-size: 12px; color: var(--ink-3); margin-top: 3px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
   }
+  .agent-meta {
+    font-size: 11.5px; color: var(--ink-2); margin-top: 4px;
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .agent-field-hd {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; color: var(--ink-2); margin-bottom: 5px;
+  }
+  .prov-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1.5px 7px; border-radius: 999px;
+    background: var(--primary-soft); color: var(--ink-2);
+    font-size: 11px; font-weight: 500; max-width: 170px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .agent-row.uninstalled { opacity: .68; }
+  .agent-row.uninstalled:hover { opacity: 1; }
   .agent-controls { display: flex; flex-direction: column; gap: 10px; }
   .agent-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 21px; }
 
@@ -932,7 +949,7 @@ const state = {
   tab: 'dashboard', status: null, providers: [], routes: [], stats: null, traffic: [],
   agents: [], activeModels: [], window: 'today',
   activePreset: null, isEdit: false, fetchedModels: [], selectedModels: [], modelAliases: {},
-  routeTargets: [],
+  routeTargets: [], agentDrafts: {},
   lastHash: ''
 };
 
@@ -1222,13 +1239,16 @@ function renderProviders() {
 function buildModelOptionsHTML(selectedVal, emptyLabel = '') {
   const groups = new Map();
   for (const m of state.activeModels) {
-    const label = m.provider_name || m.provider_id || 'Provider';
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(m.id);
+    const key = m.provider_id || m.provider_name || 'provider';
+    const label = (m.provider_name && m.provider_name !== m.provider_id)
+      ? `${m.provider_id} — ${m.provider_name}`
+      : (m.provider_id || m.provider_name || 'Provider');
+    if (!groups.has(key)) groups.set(key, { label, ids: [] });
+    groups.get(key).ids.push(m.id);
   }
   let html = emptyLabel ? `<option value="">${esc(emptyLabel)}</option>` : '';
-  for (const [grp, ids] of groups.entries()) {
-    html += `<optgroup label="${esc(grp)}">${ids.map(id =>
+  for (const { label, ids } of groups.values()) {
+    html += `<optgroup label="${esc(label)}">${ids.map(id =>
       `<option value="${esc(id)}" ${id === selectedVal ? 'selected' : ''}>${esc(id)}</option>`
     ).join('')}</optgroup>`;
   }
@@ -1255,68 +1275,159 @@ function agentIconSVG(id) {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3z"/></svg>`;
 }
 
+function pickDefaultModelForAgent(a, activeIDs) {
+  const draft = state.agentDrafts[a.id];
+  if (draft?.model && activeIDs.has(draft.model)) return draft.model;
+  if (a.current_model && activeIDs.has(a.current_model)) return a.current_model;
+  const models = state.activeModels;
+  if (models.length === 0) return '';
+  const match = (re) => models.find(m => re.test(m.id.toLowerCase()))?.id;
+  if (a.id === 'claude') return match(/claude/) || models[0].id;
+  if (a.id === 'codex') return match(/^(gpt|o[134]|codex)/) || models[0].id;
+  if (a.id === 'gemini') return match(/gemini/) || models[0].id;
+  return models[0].id;
+}
+
+function modelProviderLabel(modelID) {
+  if (!modelID) return '';
+  const m = state.activeModels.find(x => x.id === modelID);
+  if (!m) return '';
+  if (m.provider_id && m.provider_name && m.provider_name !== m.provider_id) {
+    return `${m.provider_id} · ${m.provider_name}`;
+  }
+  return m.provider_id || m.provider_name || '';
+}
+
+function onAgentControlChange(id) {
+  const el = document.getElementById('agentModel-' + id);
+  const fastEl = document.getElementById('agentFast-' + id);
+  const cleanEl = document.getElementById('agentClean-' + id);
+  state.agentDrafts[id] = {
+    model: el ? el.value : '',
+    fast: fastEl ? fastEl.value : '',
+    clean: cleanEl ? cleanEl.checked : undefined,
+  };
+  const provEl = document.getElementById('agentProv-' + id);
+  if (provEl && el) {
+    const lbl = modelProviderLabel(el.value);
+    provEl.textContent = lbl;
+    provEl.style.display = lbl ? 'inline-flex' : 'none';
+  }
+  const fastProvEl = document.getElementById('agentFastProv-' + id);
+  if (fastProvEl && fastEl) {
+    const lbl = modelProviderLabel(fastEl.value);
+    fastProvEl.textContent = lbl;
+    fastProvEl.style.display = lbl ? 'inline-flex' : 'none';
+  }
+  const a = state.agents.find(x => x.id === id);
+  const btn = document.getElementById('agentSyncBtn-' + id);
+  if (!a || !btn) return;
+  const isDirty = isAgentDirty(a, state.agentDrafts[id]);
+  const isMulti = a.id === 'pi' || a.id === 'opencode';
+  const outdated = a.connected && isMulti && a.model_count !== state.activeModels.length;
+  const needsAction = !a.connected || a.drifted || outdated || isDirty;
+  btn.className = 'btn btn-sm ' + (needsAction ? 'btn-primary' : '');
+  btn.textContent = !a.connected ? 'Sync' : (outdated || isDirty ? 'Update' : 'Re-sync');
+}
+
+function isAgentDirty(a, draft) {
+  if (!draft || !a.connected) return false;
+  if (draft.model && draft.model !== a.current_model) return true;
+  if (a.id === 'claude' && draft.fast !== undefined && draft.fast !== (a.fast_model || '')) return true;
+  if (a.id === 'pi' && draft.clean !== undefined && draft.clean !== !!a.clean_mode) return true;
+  return false;
+}
+
 function renderAgents() {
   const listEl = document.getElementById('agentsList');
   if (listEl && listEl.contains(document.activeElement)) return;
   const activeCount = state.activeModels.length;
   const activeIDs = new Set(state.activeModels.map(m => m.id));
 
-  listEl.innerHTML = state.agents.map(a => {
-    const badge = a.connected
-      ? '<span style="font-size:12px;font-weight:500;color:var(--green)"><span class="dot"></span>Synced</span>'
-      : (a.drifted
-          ? '<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Drifted</span>'
-          : '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>');
+  // Sort: Synced / Drifted first, then locally installed, then not installed
+  const rank = (a) => (a.connected ? 0 : (a.drifted ? 1 : (a.installed ? 2 : 3)));
+  const ordered = [...state.agents].sort((x, y) => rank(x) - rank(y));
 
-    const sp = shortPath(a.config_path);
-    let subline = esc(sp);
-    if (!a.connected && a.current_model) {
-      subline = `Current: ${esc(a.current_model)}`;
-    } else if (a.id === 'pi' && a.connected) {
-      subline = `${a.model_count} synced · ${esc(sp)}`;
+  listEl.innerHTML = ordered.map(a => {
+    const isMulti = a.id === 'pi' || a.id === 'opencode';
+    const outdated = a.connected && isMulti && activeCount > 0 && a.model_count !== activeCount;
+
+    let badge = '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>';
+    if (a.connected && outdated) {
+      badge = `<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Update available</span>`;
+    } else if (a.connected) {
+      badge = '<span style="font-size:12px;font-weight:500;color:var(--green)"><span class="dot"></span>Synced</span>';
+    } else if (a.drifted) {
+      badge = '<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Drifted</span>';
+    } else if (!a.installed) {
+      badge = '<span style="font-size:12px;font-weight:500;color:var(--ink-3)">Not installed</span>';
     }
 
-    const curValid = a.connected && activeIDs.has(a.current_model) ? a.current_model : (state.activeModels[0]?.id || '');
+    const sp = shortPath(a.config_path);
+    let metaLine = '';
+    if (a.connected && outdated) {
+      metaLine = `<div class="agent-meta" style="color:var(--amber)">${a.model_count} → ${activeCount} models ready to sync</div>`;
+    } else if (a.connected && isMulti) {
+      metaLine = `<div class="agent-meta muted">${a.model_count} models synced</div>`;
+    } else if (!a.connected && a.current_model) {
+      metaLine = `<div class="agent-meta muted">External: <span class="mono">${esc(a.current_model)}</span></div>`;
+    }
+
+    const selectedModel = pickDefaultModelForAgent(a, activeIDs);
+    const draft = state.agentDrafts[a.id];
+    const cleanChecked = draft?.clean !== undefined ? draft.clean : (a.connected ? !!a.clean_mode : true);
+    const isDirty = isAgentDirty(a, draft);
+    const needsAction = !a.connected || a.drifted || outdated || isDirty;
+    const btnLabel = !a.connected ? 'Sync' : (outdated || isDirty ? 'Update' : 'Re-sync');
 
     let controlsHTML = '';
     if (activeCount === 0) {
       controlsHTML = `<div class="text-2" style="font-size:13px;padding-top:6px">Add an API key and select models in <a href="#" onclick="switchTab('providers');return false;" style="color:var(--ink);text-decoration:underline;font-weight:550">Providers</a> first.</div>`;
     } else {
+      const provLbl = modelProviderLabel(selectedModel);
       controlsHTML = `
         <div>
-          <label style="display:block;font-size:12px;color:var(--ink-2);margin-bottom:5px">Default model</label>
-          <select id="agentModel-${a.id}" class="input mono">${buildModelOptionsHTML(curValid)}</select>
+          <div class="agent-field-hd">
+            <span>Default model</span>
+            <span id="agentProv-${a.id}" class="prov-chip" style="${provLbl ? '' : 'display:none'}" title="Backing provider">${esc(provLbl)}</span>
+          </div>
+          <select id="agentModel-${a.id}" class="input mono" onchange="onAgentControlChange('${a.id}')">${buildModelOptionsHTML(selectedModel)}</select>
         </div>`;
       if (a.id === 'claude') {
-        const curFast = a.connected && activeIDs.has(a.fast_model) ? a.fast_model : '';
+        const curFast = draft?.fast !== undefined ? draft.fast : (a.connected && activeIDs.has(a.fast_model) ? a.fast_model : '');
+        const fastProvLbl = modelProviderLabel(curFast);
         controlsHTML += `
           <div>
-            <label style="display:block;font-size:12px;color:var(--ink-2);margin-bottom:5px">Fast model (optional)</label>
-            <select id="agentFast-${a.id}" class="input mono">${buildModelOptionsHTML(curFast, 'Same as default')}</select>
+            <div class="agent-field-hd">
+              <span>Fast model (optional)</span>
+              <span id="agentFastProv-${a.id}" class="prov-chip" style="${fastProvLbl ? '' : 'display:none'}" title="Backing provider">${esc(fastProvLbl)}</span>
+            </div>
+            <select id="agentFast-${a.id}" class="input mono" onchange="onAgentControlChange('${a.id}')">${buildModelOptionsHTML(curFast, 'Same as default')}</select>
           </div>`;
       }
       if (a.id === 'pi') {
         controlsHTML += `
           <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12.5px;padding-top:2px">
             <span class="text-2">Only show reef models (${activeCount})</span>
-            <span class="switch"><input type="checkbox" id="agentClean-pi" checked /><span class="slider"></span></span>
+            <span class="switch"><input type="checkbox" id="agentClean-pi" ${cleanChecked ? 'checked' : ''} onchange="onAgentControlChange('pi')" /><span class="slider"></span></span>
           </label>`;
       }
     }
 
     return `
-      <div class="agent-row">
+      <div class="agent-row ${!a.installed && !a.connected ? 'uninstalled' : ''}">
         <div class="agent-id">
           <div class="agent-icon">${agentIconSVG(a.id)}</div>
           <div style="min-width:0">
             <div class="agent-name">${esc(a.name)} ${badge}</div>
-            <div class="agent-path mono" title="${esc(a.config_path)}">${subline}</div>
+            <div class="agent-path mono" title="${esc(a.config_path)}">${esc(sp)}</div>
+            ${metaLine}
           </div>
         </div>
         <div class="agent-controls">${controlsHTML}</div>
         <div class="agent-actions">
           ${a.has_backup ? `<button class="btn btn-quiet btn-sm" onclick="restoreAgent('${a.id}')">Restore</button>` : ''}
-          <button class="btn btn-primary btn-sm" ${activeCount === 0 ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''} onclick="syncAgent('${a.id}')">${a.connected ? 'Re-sync' : 'Sync'}</button>
+          <button id="agentSyncBtn-${a.id}" class="btn ${needsAction ? 'btn-primary' : ''} btn-sm" ${activeCount === 0 ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''} onclick="syncAgent('${a.id}')">${btnLabel}</button>
         </div>
       </div>`;
   }).join('') || '<div class="empty">No supported agents detected.</div>';
@@ -1777,6 +1888,7 @@ async function syncAgent(id) {
   };
   try {
     await api('/api/agents/sync', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    delete state.agentDrafts[id];
     toast(`Synced ${id} (${payload.model})`);
     refreshAll(true);
   } catch (e) { toast(e.message, true); }

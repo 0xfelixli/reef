@@ -87,3 +87,22 @@ func TestWeightedRoundRobin(t *testing.T) {
 		t.Fatalf("expected 6:2 split for 3:1 weights, got %+v", counts)
 	}
 }
+
+func TestDuplicateModelAcrossProvidersExposedSeparately(t *testing.T) {
+	cfg := &config.Config{
+		Providers: []config.ProviderConfig{
+			{ID: "relay-a", Name: "Custom OpenAI relay", Type: "openai-compat", APIKey: "k1", Enabled: true, Priority: 1, Models: []string{"claude-sonnet-4-6"}},
+			{ID: "relay-b", Name: "Custom OpenAI relay", Type: "openai-compat", APIKey: "k2", Enabled: true, Priority: 2, Models: []string{"claude-sonnet-4-6"}},
+		},
+	}
+	cfg.Normalize()
+	rt := New(cfg, nil)
+	active := rt.ListActiveModels()
+	if len(active) != 2 {
+		t.Fatalf("expected both providers' models to be exposed, got %d: %+v", len(active), active)
+	}
+	cands := rt.Resolve("codex", "relay-b/claude-sonnet-4-6")
+	if len(cands) != 1 || cands[0].Provider.ID != "relay-b" || cands[0].UpstreamModel != "claude-sonnet-4-6" {
+		t.Fatalf("expected direct route to relay-b, got %+v", cands)
+	}
+}

@@ -106,7 +106,7 @@ func NewRootCmd() *cobra.Command {
 		Use:   "down",
 		Short: "Stop the reef gateway daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := stopDaemon(); err != nil {
+			if err := stopDaemon(resolveCfgPath()); err != nil {
 				return err
 			}
 			fmt.Println("✓ reef daemon stopped")
@@ -123,7 +123,7 @@ func NewRootCmd() *cobra.Command {
 		Short: "Restart the reef gateway daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := resolveCfgPath()
-			_ = stopDaemon()
+			_ = stopDaemon(p)
 			if err := startDaemonDetached(p); err != nil {
 				return err
 			}

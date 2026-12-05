@@ -145,6 +145,28 @@ func (c *Client) SmokeTestProvider(ctx context.Context, id, model string) (*Smok
 	return &out, err
 }
 
+type TestDraftRequest struct {
+	ID      string `json:"id,omitempty"`
+	Type    string `json:"type"`
+	BaseURL string `json:"base_url"`
+	APIKey  string `json:"api_key,omitempty"`
+	Proxy   string `json:"proxy,omitempty"`
+}
+
+type TestDraftResult struct {
+	OK         bool     `json:"ok"`
+	StatusCode int      `json:"status_code,omitempty"`
+	TTFTMs     int64    `json:"ttft_ms"`
+	Models     []string `json:"models,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+func (c *Client) TestDraftProvider(ctx context.Context, req TestDraftRequest) (*TestDraftResult, error) {
+	var out TestDraftResult
+	err := c.postJSON(ctx, "/api/providers/test-draft", req, &out)
+	return &out, err
+}
+
 func (c *Client) ClearCooldown(ctx context.Context, id string) ([]provider.Snapshot, error) {
 	var out []provider.Snapshot
 	err := c.postJSON(ctx, "/api/providers/clear-cooldown", map[string]any{"id": id}, &out)

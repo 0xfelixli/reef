@@ -55,4 +55,12 @@ func TestAllTabsRender(t *testing.T) {
 			t.Fatalf("tab %d missing reef brand header", tab)
 		}
 	}
+
+	// Verify provider edit form renders when opened
+	m.tab = tabProviders
+	m.form, _ = newProviderForm(&m.providers[0])
+	formOut := m.View()
+	if !strings.Contains(formOut, "EDIT PROVIDER") || !strings.Contains(formOut, "Display Name") {
+		t.Fatalf("expected provider edit form to render in View(), got:\n%s", formOut)
+	}
 }

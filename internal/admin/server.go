@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 
 type StatusResponse struct {
 	Running        bool                `json:"running"`
+	PID            int                 `json:"pid"`
 	Version        string              `json:"version"`
 	UptimeSec      int64               `json:"uptime_sec"`
 	Listen         string              `json:"listen"`
@@ -140,6 +142,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	status := StatusResponse{
 		Running:        true,
+		PID:            os.Getpid(),
 		Version:        version.Version,
 		UptimeSec:      int64(time.Since(s.gw.StartedAt()).Seconds()),
 		Listen:         cfg.Server.Listen,
@@ -171,6 +174,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Running:        true,
+		PID:            os.Getpid(),
 		Version:        version.Version,
 		UptimeSec:      int64(time.Since(s.gw.StartedAt()).Seconds()),
 		Listen:         cfg.Server.Listen,

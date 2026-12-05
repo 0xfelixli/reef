@@ -140,17 +140,27 @@ func startDaemonDetached(cfgPath string) error {
 	return fmt.Errorf("daemon started (pid %d) but did not respond on %s; check %s", pid, cfg.Server.AdminListen, config.LogPath())
 }
 
-func stopDaemon() error {
-	data, err := os.ReadFile(config.PIDPath())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("reef daemon is not running (no pid file)")
+func stopDaemon(cfgPath string) error {
+	pid := 0
+	if data, err := os.ReadFile(config.PIDPath()); err == nil {
+		if parsed, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && parsed > 0 {
+			pid = parsed
 		}
-		return err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return err
+	// Fallback: ask live admin server for its PID in case pid file is missing or stale
+	if pid == 0 {
+		if cfg, err := config.Load(cfgPath); err == nil {
+			client := admin.NewClient(cfg.Server.AdminListen)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			st, err := client.Status(ctx)
+			cancel()
+			if err == nil && st.PID > 0 {
+				pid = st.PID
+			}
+		}
+	}
+	if pid == 0 {
+		return fmt.Errorf("reef daemon is not running (no pid file)")
 	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {

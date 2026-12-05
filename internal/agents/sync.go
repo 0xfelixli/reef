@@ -18,6 +18,7 @@ type Status struct {
 	Installed    bool   `json:"installed"`
 	Connected    bool   `json:"connected"`
 	Drifted      bool   `json:"drifted,omitempty"`
+	CleanMode    bool   `json:"clean_mode,omitempty"`
 	CurrentModel string `json:"current_model,omitempty"`
 	FastModel    string `json:"fast_model,omitempty"`
 	ModelCount   int    `json:"model_count"`
@@ -141,6 +142,11 @@ func inspectPi(baseURL string) Status {
 			}
 			if dp, _ := s["defaultProvider"].(string); dp != "reef" {
 				st.Connected = false
+			}
+			if arr, ok := s["enabledModels"].([]any); ok && len(arr) == 1 {
+				if first, _ := arr[0].(string); first == "reef/*" {
+					st.CleanMode = true
+				}
 			}
 		}
 	}

@@ -73,9 +73,16 @@ func (r *Router) Resolve(agent, requestedModel string) []Candidate {
 		pid := model[:slash]
 		umodel := model[slash+1:]
 		if pc, ok := provMap[pid]; ok && pc.Enabled {
+			resolved := umodel
+			for up, alias := range pc.ModelAliases {
+				if strings.TrimSpace(alias) != "" && strings.EqualFold(strings.TrimSpace(alias), umodel) {
+					resolved = up
+					break
+				}
+			}
 			return []Candidate{{
 				Provider:      pc,
-				UpstreamModel: umodel,
+				UpstreamModel: resolved,
 				RouteName:     "direct:" + pid,
 			}}
 		}
@@ -326,10 +333,16 @@ func (r *Router) ListActiveModels() []ModelEntry {
 			if alias := strings.TrimSpace(p.ModelAliases[m]); alias != "" {
 				exposed = alias
 			}
-			if _, ok := seen[exposed]; !ok {
-				seen[exposed] = struct{}{}
+			entryID := exposed
+			if _, ok := seen[entryID]; ok {
+				// Another provider already exposed the same model name:
+				// expose a provider-qualified ID (providerID/model) so every provider remains selectable.
+				entryID = p.ID + "/" + exposed
+			}
+			if _, ok := seen[entryID]; !ok {
+				seen[entryID] = struct{}{}
 				out = append(out, ModelEntry{
-					ID:            exposed,
+					ID:            entryID,
 					UpstreamModel: m,
 					ProviderID:    p.ID,
 					ProviderName:  p.Name,

@@ -173,3 +173,73 @@ func TestResponsesAPIFallbackToChatCompletions(t *testing.T) {
 		t.Fatalf("unexpected responses fallback payload: %+v", out)
 	}
 }
+
+func TestMultiKeyRotationAndPriceMultiplier(t *testing.T) {
+	// First key returns 429, second key succeeds
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer sk-key-1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"rate limit"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000000,"completion_tokens":0}}`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := &config.Config{
+		Providers: []config.ProviderConfig{
+			{
+				ID:              "pooled",
+				Type:            "openai-compat",
+				BaseURL:         srv.URL + "/v1",
+				APIKey:          "sk-key-1",
+				APIKeys:         []string{"sk-key-2"},
+				PriceMultiplier: 0.5,
+				Priority:        1,
+				Enabled:         true,
+				Models:          []string{"gpt-4.1"},
+			},
+		},
+	}
+	cfg.Normalize()
+	gw := New(cfg, "", st)
+	ts := httptest.NewServer(gw.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 via key rotation, got %d", resp.StatusCode)
+	}
+	if gw.Pool().IsInCooldown("pooled") {
+		t.Fatalf("provider should NOT be in cooldown while second key succeeded")
+	}
+
+	var recs []store.RequestRecord
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		recs, _ = st.ListRecent(context.Background(), store.ListFilter{Limit: 5})
+		if len(recs) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 record, got %d", len(recs))
+	}
+	// gpt-4.1 input is $2.00 / 1M; with 0.5x multiplier should be $1.00
+	if recs[0].CostUSD < 0.99 || recs[0].CostUSD > 1.01 {
+		t.Fatalf("expected multiplied cost ~$1.00, got %f", recs[0].CostUSD)
+	}
+}

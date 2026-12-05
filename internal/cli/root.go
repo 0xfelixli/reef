@@ -266,7 +266,7 @@ func NewRootCmd() *cobra.Command {
 	var syncModel string
 	var syncRestore bool
 	syncCmd := &cobra.Command{
-		Use:   "sync <codex|pi|claude>",
+		Use:   "sync <codex|pi|claude|opencode|gemini>",
 		Short: "Write reef gateway & models directly into an agent's config file (with automatic backup)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -354,8 +354,40 @@ func NewRootCmd() *cobra.Command {
 			return nil
 		},
 	})
-	var addType, addURL, addKey, addModels, addName, addProxy string
+	provCmd.AddCommand(&cobra.Command{
+		Use:   "smoke <id> [model]",
+		Short: "Send a minimal real completion request to verify key & model end-to-end",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load(resolveCfgPath())
+			if err != nil {
+				return err
+			}
+			model := ""
+			if len(args) > 1 {
+				model = args[1]
+			}
+			client := admin.NewClient(cfg.Server.AdminListen)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+			res, err := client.SmokeTestProvider(ctx, args[0], model)
+			if err != nil {
+				return err
+			}
+			if jsonOut {
+				return printJSON(res)
+			}
+			if !res.OK {
+				fmt.Printf("✗ %s (%s)  %dms  %s\n", args[0], res.Model, res.TTFTMs, res.Error)
+				return nil
+			}
+			fmt.Printf("✓ %s (%s)  %dms  reply=%q\n", args[0], res.Model, res.TTFTMs, res.Reply)
+			return nil
+		},
+	})
+	var addType, addURL, addKey, addKeys, addModels, addName, addProxy string
 	var addPriority, addTimeout int
+	var addMultiplier float64
 	addProvCmd := &cobra.Command{
 		Use:   "add <id>",
 		Short: "Add or update an upstream provider (hot-reloads if daemon is running)",
@@ -372,17 +404,25 @@ func NewRootCmd() *cobra.Command {
 					models = append(models, s)
 				}
 			}
+			var extraKeys []string
+			for _, k := range strings.Split(addKeys, ",") {
+				if s := strings.TrimSpace(k); s != "" {
+					extraKeys = append(extraKeys, s)
+				}
+			}
 			pc := config.ProviderConfig{
-				ID:         args[0],
-				Name:       addName,
-				Type:       addType,
-				BaseURL:    addURL,
-				APIKey:     addKey,
-				Priority:   addPriority,
-				Proxy:      addProxy,
-				TimeoutSec: addTimeout,
-				Enabled:    true,
-				Models:     models,
+				ID:              args[0],
+				Name:            addName,
+				Type:            addType,
+				BaseURL:         addURL,
+				APIKey:          addKey,
+				APIKeys:         extraKeys,
+				Priority:        addPriority,
+				PriceMultiplier: addMultiplier,
+				Proxy:           addProxy,
+				TimeoutSec:      addTimeout,
+				Enabled:         true,
+				Models:          models,
 			}
 			// Try live daemon first so it hot-reloads
 			client := admin.NewClient(cfg.Server.AdminListen)
@@ -417,9 +457,11 @@ func NewRootCmd() *cobra.Command {
 	addProvCmd.Flags().StringVar(&addType, "type", "openai-compat", "provider type: anthropic|openai|openai-compat|gemini|ollama")
 	addProvCmd.Flags().StringVar(&addURL, "url", "", "base URL (optional, uses default for known types)")
 	addProvCmd.Flags().StringVar(&addKey, "key", "", "API key or ${ENV_VAR}")
+	addProvCmd.Flags().StringVar(&addKeys, "keys", "", "comma-separated backup API keys for auto-rotation")
 	addProvCmd.Flags().StringVar(&addModels, "models", "", "comma-separated model names")
 	addProvCmd.Flags().StringVar(&addName, "name", "", "display name")
 	addProvCmd.Flags().IntVar(&addPriority, "priority", 0, "provider priority (1 = highest)")
+	addProvCmd.Flags().Float64Var(&addMultiplier, "multiplier", 0, "cost multiplier for relay pricing (e.g. 0.5)")
 	addProvCmd.Flags().StringVar(&addProxy, "proxy", "", "per-provider HTTP proxy override")
 	addProvCmd.Flags().IntVar(&addTimeout, "timeout", 0, "per-provider header timeout in seconds")
 	provCmd.AddCommand(addProvCmd)

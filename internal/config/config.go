@@ -37,19 +37,56 @@ type DefaultsConfig struct {
 }
 
 type ProviderConfig struct {
-	ID         string            `yaml:"id" json:"id"`
-	Name       string            `yaml:"name,omitempty" json:"name,omitempty"`
-	Type       string            `yaml:"type" json:"type"` // anthropic | openai | openai-compat | gemini | ollama
-	BaseURL    string            `yaml:"base_url,omitempty" json:"base_url,omitempty"`
-	APIKey     string            `yaml:"api_key,omitempty" json:"api_key,omitempty"`
-	Priority   int               `yaml:"priority,omitempty" json:"priority"`
-	Weight     int               `yaml:"weight,omitempty" json:"weight"`
-	Enabled    bool              `yaml:"enabled" json:"enabled"`
-	Proxy      string            `yaml:"proxy,omitempty" json:"proxy,omitempty"`
-	TimeoutSec int               `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
-	Headers      map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
-	Models       []string          `yaml:"models,omitempty" json:"models,omitempty"`
-	ModelAliases map[string]string `yaml:"model_aliases,omitempty" json:"model_aliases,omitempty"`
+	ID              string            `yaml:"id" json:"id"`
+	Name            string            `yaml:"name,omitempty" json:"name,omitempty"`
+	Type            string            `yaml:"type" json:"type"` // anthropic | openai | openai-compat | gemini | ollama
+	BaseURL         string            `yaml:"base_url,omitempty" json:"base_url,omitempty"`
+	APIKey          string            `yaml:"api_key,omitempty" json:"api_key,omitempty"`
+	APIKeys         []string          `yaml:"api_keys,omitempty" json:"api_keys,omitempty"`
+	Priority        int               `yaml:"priority,omitempty" json:"priority"`
+	Weight          int               `yaml:"weight,omitempty" json:"weight"`
+	PriceMultiplier float64           `yaml:"price_multiplier,omitempty" json:"price_multiplier,omitempty"`
+	Enabled         bool              `yaml:"enabled" json:"enabled"`
+	Proxy           string            `yaml:"proxy,omitempty" json:"proxy,omitempty"`
+	TimeoutSec      int               `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
+	Headers         map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Models          []string          `yaml:"models,omitempty" json:"models,omitempty"`
+	ModelAliases    map[string]string `yaml:"model_aliases,omitempty" json:"model_aliases,omitempty"`
+}
+
+// EffectiveAPIKeys returns all resolved, non-empty, deduplicated API keys for this provider.
+func (p ProviderConfig) EffectiveAPIKeys() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		k := strings.TrimSpace(ResolveSecret(raw))
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	add(p.APIKey)
+	for _, raw := range p.APIKeys {
+		add(raw)
+	}
+	return out
+}
+
+// RawAPIKeyCount returns the total number of configured key entries (before env resolution).
+func (p ProviderConfig) RawAPIKeyCount() int {
+	n := 0
+	if strings.TrimSpace(p.APIKey) != "" {
+		n++
+	}
+	for _, k := range p.APIKeys {
+		if strings.TrimSpace(k) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 type RouteTarget struct {

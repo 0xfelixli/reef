@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -77,6 +78,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/providers/priority", s.handleProviderPriority)
 	mux.HandleFunc("/api/providers/probe", s.handleProviderProbe)
 	mux.HandleFunc("/api/providers/test-draft", s.handleProviderTestDraft)
+	mux.HandleFunc("/api/providers/smoke-test", s.handleProviderSmokeTest)
+	mux.HandleFunc("/api/providers/balance", s.handleProviderBalance)
 	mux.HandleFunc("/api/providers/clear-cooldown", s.handleClearCooldown)
 	mux.HandleFunc("/api/routes", s.handleRoutes)
 	mux.HandleFunc("/api/routes/upsert", s.handleRouteUpsert)
@@ -211,11 +214,17 @@ func (s *Server) handleProviderUpsert(w http.ResponseWriter, r *http.Request) {
 			if pc.APIKey == "" {
 				pc.APIKey = cfg.Providers[i].APIKey
 			}
+			if pc.APIKeys == nil {
+				pc.APIKeys = cfg.Providers[i].APIKeys
+			}
 			if pc.Priority <= 0 {
 				pc.Priority = cfg.Providers[i].Priority
 			}
 			if pc.Weight <= 0 {
 				pc.Weight = cfg.Providers[i].Weight
+			}
+			if pc.PriceMultiplier <= 0 {
+				pc.PriceMultiplier = cfg.Providers[i].PriceMultiplier
 			}
 			if pc.TimeoutSec <= 0 {
 				pc.TimeoutSec = cfg.Providers[i].TimeoutSec
@@ -553,6 +562,305 @@ func extractModelIDs(body []byte) []string {
 		out = out[:2000]
 	}
 	return out
+}
+
+func (s *Server) handleProviderSmokeTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var body struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		BaseURL string `json:"base_url"`
+		APIKey  string `json:"api_key"`
+		Proxy   string `json:"proxy"`
+		Model   string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var saved *config.ProviderConfig
+	if body.ID != "" {
+		for _, p := range s.gw.ConfigSnapshot().Providers {
+			if p.ID == body.ID {
+				cp := p
+				saved = &cp
+				break
+			}
+		}
+	}
+
+	pType := strings.ToLower(strings.TrimSpace(body.Type))
+	if pType == "" && saved != nil {
+		pType = strings.ToLower(saved.Type)
+	}
+	if pType == "" {
+		pType = "openai-compat"
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(body.BaseURL), "/")
+	if baseURL == "" && saved != nil {
+		baseURL = saved.BaseURL
+	}
+	if baseURL == "" {
+		baseURL = config.DefaultBaseURL(pType)
+	}
+	apiKey := strings.TrimSpace(config.ResolveSecret(body.APIKey))
+	if apiKey == "" && saved != nil {
+		if k, _ := s.gw.Pool().PickAPIKey(saved.ID); k != "" {
+			apiKey = k
+		} else {
+			apiKey = config.ResolveSecret(saved.APIKey)
+		}
+	}
+	model := strings.TrimSpace(body.Model)
+	if model == "" && saved != nil && len(saved.Models) > 0 {
+		model = saved.Models[0]
+	}
+	if model == "" {
+		switch pType {
+		case "anthropic":
+			model = "claude-sonnet-4-6"
+		case "gemini":
+			model = "gemini-2.5-flash"
+		default:
+			model = "gpt-4o-mini"
+		}
+	}
+
+	var endpoint string
+	var payload map[string]any
+	switch pType {
+	case "anthropic":
+		if strings.HasSuffix(baseURL, "/v1") {
+			endpoint = baseURL + "/messages"
+		} else {
+			endpoint = baseURL + "/v1/messages"
+		}
+		payload = map[string]any{
+			"model":      model,
+			"max_tokens": 12,
+			"messages":   []map[string]any{{"role": "user", "content": "Reply with OK"}},
+		}
+	case "gemini":
+		endpoint = fmt.Sprintf("%s/v1beta/models/%s:generateContent", baseURL, url.PathEscape(model))
+		if apiKey != "" {
+			endpoint += "?key=" + url.QueryEscape(apiKey)
+		}
+		payload = map[string]any{
+			"contents":         []map[string]any{{"parts": []map[string]any{{"text": "Reply with OK"}}}},
+			"generationConfig": map[string]any{"maxOutputTokens": 12},
+		}
+	default:
+		endpoint = baseURL + "/chat/completions"
+		payload = map[string]any{
+			"model":      model,
+			"max_tokens": 12,
+			"messages":   []map[string]any{{"role": "user", "content": "Reply with OK"}},
+		}
+	}
+
+	proxyRaw := strings.TrimSpace(body.Proxy)
+	if proxyRaw == "" && saved != nil {
+		proxyRaw = strings.TrimSpace(saved.Proxy)
+	}
+	if proxyRaw == "" {
+		proxyRaw = strings.TrimSpace(s.gw.ConfigSnapshot().Server.Proxy)
+	}
+	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if proxyRaw != "" {
+		if u, err := url.Parse(proxyRaw); err == nil {
+			tr.Proxy = http.ProxyURL(u)
+		}
+	}
+	client := &http.Client{Transport: tr, Timeout: 20 * time.Second}
+
+	pb, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(pb))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "model": model, "error": err.Error()})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	switch pType {
+	case "anthropic":
+		if apiKey != "" {
+			req.Header.Set("x-api-key", apiKey)
+		}
+		req.Header.Set("anthropic-version", "2023-06-01")
+	case "gemini":
+	default:
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+	}
+	if saved != nil {
+		for k, v := range saved.Headers {
+			req.Header.Set(k, v)
+		}
+	}
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	ttft := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "model": model, "ttft_ms": ttft, "error": err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+		if len(rb) > 0 {
+			s := strings.TrimSpace(string(rb))
+			if len(s) > 160 {
+				s = s[:160] + "…"
+			}
+			msg += ": " + s
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "model": model, "status_code": resp.StatusCode, "ttft_ms": ttft, "error": msg})
+		return
+	}
+
+	reply := extractSmokeReply(rb)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"model":       model,
+		"status_code": resp.StatusCode,
+		"ttft_ms":     ttft,
+		"reply":       reply,
+	})
+}
+
+func extractSmokeReply(body []byte) string {
+	var root map[string]any
+	if err := json.Unmarshal(body, &root); err != nil {
+		return ""
+	}
+	// OpenAI
+	if choices, ok := root["choices"].([]any); ok && len(choices) > 0 {
+		if c0, ok := choices[0].(map[string]any); ok {
+			if msg, ok := c0["message"].(map[string]any); ok {
+				if txt, _ := msg["content"].(string); txt != "" {
+					return strings.TrimSpace(txt)
+				}
+			}
+		}
+	}
+	// Anthropic
+	if content, ok := root["content"].([]any); ok {
+		for _, item := range content {
+			if blk, ok := item.(map[string]any); ok && blk["type"] == "text" {
+				if txt, _ := blk["text"].(string); txt != "" {
+					return strings.TrimSpace(txt)
+				}
+			}
+		}
+	}
+	// Gemini
+	if cands, ok := root["candidates"].([]any); ok && len(cands) > 0 {
+		if c0, ok := cands[0].(map[string]any); ok {
+			if content, ok := c0["content"].(map[string]any); ok {
+				if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
+					if p0, ok := parts[0].(map[string]any); ok {
+						if txt, _ := p0["text"].(string); txt != "" {
+							return strings.TrimSpace(txt)
+						}
+					}
+				}
+			}
+		}
+	}
+	return "OK"
+}
+
+func (s *Server) handleProviderBalance(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	st, ok := s.gw.Pool().Get(body.ID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "provider not found")
+		return
+	}
+	pc := st.Config
+	apiKey, _ := s.gw.Pool().PickAPIKey(pc.ID)
+	if apiKey == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "no API key configured"})
+		return
+	}
+	client := s.gw.Pool().HTTPClient(pc.ID)
+	base := strings.ToLower(pc.BaseURL)
+
+	fetchJSON := func(u string) (map[string]any, int, error) {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+		var m map[string]any
+		_ = json.Unmarshal(rb, &m)
+		return m, resp.StatusCode, nil
+	}
+
+	var balText string
+	switch {
+	case strings.Contains(base, "deepseek.com"):
+		if m, code, err := fetchJSON("https://api.deepseek.com/user/balance"); err == nil && code == 200 {
+			if infos, ok := m["balance_infos"].([]any); ok && len(infos) > 0 {
+				if b0, ok := infos[0].(map[string]any); ok {
+					cur, _ := b0["currency"].(string)
+					tot, _ := b0["total_balance"].(string)
+					if tot != "" {
+						sym := "$"
+						if cur == "CNY" {
+							sym = "¥"
+						}
+						balText = sym + tot
+					}
+				}
+			}
+		}
+	case strings.Contains(base, "openrouter.ai"):
+		if m, code, err := fetchJSON("https://openrouter.ai/api/v1/credits"); err == nil && code == 200 {
+			if d, ok := m["data"].(map[string]any); ok {
+				tot, _ := d["total_credits"].(float64)
+				used, _ := d["total_usage"].(float64)
+				balText = fmt.Sprintf("$%.2f left", tot-used)
+			}
+		}
+	default:
+		// One-API / New-API / OpenAI-compatible billing subscription endpoint
+		subURL := strings.TrimRight(pc.BaseURL, "/") + "/dashboard/billing/subscription"
+		if m, code, err := fetchJSON(subURL); err == nil && code == 200 {
+			if lim, ok := m["hard_limit_usd"].(float64); ok && lim > 0 {
+				balText = fmt.Sprintf("$%.2f limit", lim)
+			}
+		}
+	}
+
+	if balText == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "balance endpoint not supported by this provider"})
+		return
+	}
+	s.gw.Pool().SetBalance(pc.ID, balText)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "balance": balText})
 }
 
 func (s *Server) handleClearCooldown(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,7 @@ type Status struct {
 	ConfigPath   string `json:"config_path"`
 	Installed    bool   `json:"installed"`
 	Connected    bool   `json:"connected"`
+	Drifted      bool   `json:"drifted,omitempty"`
 	CurrentModel string `json:"current_model,omitempty"`
 	FastModel    string `json:"fast_model,omitempty"`
 	ModelCount   int    `json:"model_count"`
@@ -34,10 +35,12 @@ func homeDir() string {
 	return h
 }
 
-func codexConfigPath() string   { return filepath.Join(homeDir(), ".codex", "config.toml") }
-func piModelsPath() string      { return filepath.Join(homeDir(), ".pi", "agent", "models.json") }
-func piSettingsPath() string    { return filepath.Join(homeDir(), ".pi", "agent", "settings.json") }
+func codexConfigPath() string    { return filepath.Join(homeDir(), ".codex", "config.toml") }
+func piModelsPath() string       { return filepath.Join(homeDir(), ".pi", "agent", "models.json") }
+func piSettingsPath() string     { return filepath.Join(homeDir(), ".pi", "agent", "settings.json") }
 func claudeSettingsPath() string { return filepath.Join(homeDir(), ".claude", "settings.json") }
+func opencodeConfigPath() string { return filepath.Join(homeDir(), ".config", "opencode", "opencode.json") }
+func geminiEnvPath() string      { return filepath.Join(homeDir(), ".gemini", ".env") }
 
 func backupPath(p string) string { return p + ".bak-reef" }
 
@@ -68,11 +71,19 @@ func dirExists(p string) bool {
 
 func ListStatus(cfg *config.Config) []Status {
 	baseURL := "http://" + cfg.Server.Listen
-	return []Status{
+	statuses := []Status{
 		inspectCodex(baseURL),
 		inspectPi(baseURL),
 		inspectClaude(baseURL),
+		inspectOpenCode(baseURL),
+		inspectGemini(baseURL),
 	}
+	for i := range statuses {
+		if statuses[i].HasBackup && !statuses[i].Connected {
+			statuses[i].Drifted = true
+		}
+	}
+	return statuses
 }
 
 func inspectCodex(baseURL string) Status {
@@ -160,6 +171,69 @@ func inspectClaude(baseURL string) Status {
 	return st
 }
 
+func inspectOpenCode(baseURL string) Status {
+	p := opencodeConfigPath()
+	st := Status{
+		ID:         "opencode",
+		Name:       "OpenCode",
+		ConfigPath: p,
+		Installed:  dirExists(filepath.Dir(p)),
+		HasBackup:  fileExists(backupPath(p)),
+	}
+	if data, err := os.ReadFile(p); err == nil {
+		var doc struct {
+			Model    string `json:"model"`
+			Provider map[string]struct {
+				Options struct {
+					BaseURL string `json:"baseURL"`
+				} `json:"options"`
+				Models map[string]any `json:"models"`
+			} `json:"provider"`
+		}
+		if json.Unmarshal(data, &doc) == nil {
+			if rp, ok := doc.Provider["reef"]; ok && strings.HasPrefix(rp.Options.BaseURL, baseURL) {
+				st.Connected = strings.HasPrefix(doc.Model, "reef/")
+				st.ModelCount = len(rp.Models)
+			}
+			st.CurrentModel = strings.TrimPrefix(doc.Model, "reef/")
+		}
+	}
+	return st
+}
+
+func inspectGemini(baseURL string) Status {
+	p := geminiEnvPath()
+	st := Status{
+		ID:         "gemini",
+		Name:       "Gemini CLI",
+		ConfigPath: p,
+		Installed:  dirExists(filepath.Dir(p)),
+		HasBackup:  fileExists(backupPath(p)),
+	}
+	if data, err := os.ReadFile(p); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch strings.TrimSpace(k) {
+			case "GEMINI_API_BASE_URL":
+				if strings.HasPrefix(v, baseURL) {
+					st.Connected = true
+				}
+			case "GEMINI_MODEL":
+				st.CurrentModel = v
+			}
+		}
+	}
+	return st
+}
+
 // Sync writes reef's gateway endpoint and exposed models directly into the target agent's config.
 func Sync(agentID, defaultModel string, cfg *config.Config, models []string) error {
 	return SyncWithOptions(agentID, SyncOptions{Model: defaultModel}, cfg, models)
@@ -187,8 +261,18 @@ func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, model
 			tok = "rk-claude-local"
 		}
 		return syncClaude(cfg.Server.Listen, tok, defaultModel, strings.TrimSpace(opts.FastModel))
+	case "opencode":
+		if tok == "" {
+			tok = "rk-opencode-local"
+		}
+		return syncOpenCode(cfg.Server.Listen, tok, defaultModel, models)
+	case "gemini", "gemini-cli":
+		if tok == "" {
+			tok = "rk-gemini-local"
+		}
+		return syncGemini(cfg.Server.Listen, tok, defaultModel)
 	default:
-		return fmt.Errorf("unsupported agent %q (supported: codex, pi, claude)", agentID)
+		return fmt.Errorf("unsupported agent %q (supported: codex, pi, claude, opencode, gemini)", agentID)
 	}
 }
 
@@ -369,6 +453,96 @@ func syncClaude(listen, token, defaultModel, fastModel string) error {
 	return os.WriteFile(p, b, 0o600)
 }
 
+func syncOpenCode(listen, token, defaultModel string, models []string) error {
+	p := opencodeConfigPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if err := ensureBackup(p); err != nil {
+		return err
+	}
+	doc := map[string]any{}
+	if data, err := os.ReadFile(p); err == nil && len(data) > 0 {
+		_ = json.Unmarshal(data, &doc)
+	}
+	if _, ok := doc["$schema"]; !ok {
+		doc["$schema"] = "https://opencode.ai/config.json"
+	}
+	providers, _ := doc["provider"].(map[string]any)
+	if providers == nil {
+		providers = map[string]any{}
+	}
+	modelMap := map[string]any{}
+	for _, m := range models {
+		modelMap[m] = map[string]any{"name": m}
+	}
+	if len(modelMap) == 0 && defaultModel != "" {
+		modelMap[defaultModel] = map[string]any{"name": defaultModel}
+	}
+	providers["reef"] = map[string]any{
+		"npm":  "@ai-sdk/openai-compatible",
+		"name": "reef",
+		"options": map[string]any{
+			"baseURL": fmt.Sprintf("http://%s/v1", listen),
+			"apiKey":  token,
+		},
+		"models": modelMap,
+	}
+	doc["provider"] = providers
+	if defaultModel != "" {
+		doc["model"] = "reef/" + defaultModel
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, b, 0o600)
+}
+
+func syncGemini(listen, token, defaultModel string) error {
+	p := geminiEnvPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if err := ensureBackup(p); err != nil {
+		return err
+	}
+	raw, _ := os.ReadFile(p)
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	updates := map[string]string{
+		"GEMINI_API_BASE_URL": "http://" + listen,
+		"GEMINI_API_KEY":      token,
+	}
+	if defaultModel != "" {
+		updates["GEMINI_MODEL"] = defaultModel
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "#") {
+			if k, _, ok := strings.Cut(trimmed, "="); ok {
+				key := strings.TrimSpace(k)
+				if v, match := updates[key]; match {
+					out = append(out, fmt.Sprintf("%s=%s", key, v))
+					seen[key] = true
+					continue
+				}
+			}
+		}
+		out = append(out, l)
+	}
+	for _, key := range []string{"GEMINI_API_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL"} {
+		if v, ok := updates[key]; ok && !seen[key] {
+			out = append(out, fmt.Sprintf("%s=%s", key, v))
+		}
+	}
+	return os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o600)
+}
+
 func Restore(agentID string) error {
 	restoreFile := func(p string) error {
 		bp := backupPath(p)
@@ -394,6 +568,10 @@ func Restore(agentID string) error {
 		return nil
 	case "claude", "claude-code":
 		return restoreFile(claudeSettingsPath())
+	case "opencode":
+		return restoreFile(opencodeConfigPath())
+	case "gemini", "gemini-cli":
+		return restoreFile(geminiEnvPath())
 	default:
 		return fmt.Errorf("unsupported agent %q", agentID)
 	}

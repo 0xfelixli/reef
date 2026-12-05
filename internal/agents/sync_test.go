@@ -83,4 +83,28 @@ command = "/usr/local/bin/demo-mcp"
 	if string(restored) != origCodex {
 		t.Fatalf("restored codex mismatch")
 	}
+
+	// Sync OpenCode & Gemini CLI
+	if err := Sync("opencode", "deepseek-chat", cfg, models); err != nil {
+		t.Fatalf("sync opencode: %v", err)
+	}
+	if err := Sync("gemini", "gemini-2.5-flash", cfg, models); err != nil {
+		t.Fatalf("sync gemini: %v", err)
+	}
+	statuses = ListStatus(cfg)
+	for _, st := range statuses {
+		if (st.ID == "opencode" || st.ID == "gemini") && !st.Connected {
+			t.Fatalf("expected %s to report connected: %+v", st.ID, st)
+		}
+	}
+
+	// Simulate external config overwrite -> drift detection
+	_ = os.WriteFile(filepath.Join(tmp, ".gemini", ".env.bak-reef"), []byte("GEMINI_API_KEY=old\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(tmp, ".gemini", ".env"), []byte("GEMINI_API_BASE_URL=https://other.example.com\n"), 0o600)
+	statuses = ListStatus(cfg)
+	for _, st := range statuses {
+		if st.ID == "gemini" && !st.Drifted {
+			t.Fatalf("expected gemini to report drifted=true after external overwrite: %+v", st)
+		}
+	}
 }

@@ -218,128 +218,144 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 		lastProvider = cand.Provider.ID
 		lastModel = cand.UpstreamModel
 
-		upReq, translateMode, err := buildUpstreamRequest(r.Context(), r.Header, cand, inProto, pathSuffix, r.URL.RawQuery, rawBody, isStream)
-		if err != nil {
-			trace = append(trace, fmt.Sprintf("%s:build_err(%v)", cand.Provider.ID, err))
-			lastErr = err.Error()
-			continue
-		}
-		lastTranslateMode = translateMode
+		// Try up to N keys on the same provider if it has a multi-key pool
+		maxKeyTries := max(1, len(cand.Provider.EffectiveAPIKeys()))
+		for keyTry := 0; keyTry < maxKeyTries; keyTry++ {
+			apiKey, _ := g.pool.PickAPIKey(cand.Provider.ID)
+			upReq, translateMode, err := buildUpstreamRequest(r.Context(), r.Header, cand, apiKey, inProto, pathSuffix, r.URL.RawQuery, rawBody, isStream)
+			if err != nil {
+				trace = append(trace, fmt.Sprintf("%s:build_err(%v)", cand.Provider.ID, err))
+				lastErr = err.Error()
+				break
+			}
+			lastTranslateMode = translateMode
 
-		attemptStart := time.Now()
-		resp, err := g.pool.HTTPClient(cand.Provider.ID).Do(upReq)
-		ttftMs := time.Since(attemptStart).Milliseconds()
-		if err != nil {
-			// Never penalize a healthy provider when the client cancelled the request (e.g. Ctrl+C).
-			if errors.Is(err, context.Canceled) || r.Context().Err() == context.Canceled {
+			attemptStart := time.Now()
+			resp, err := g.pool.HTTPClient(cand.Provider.ID).Do(upReq)
+			ttftMs := time.Since(attemptStart).Milliseconds()
+			if err != nil {
+				// Never penalize a healthy provider when the client cancelled the request (e.g. Ctrl+C).
+				if errors.Is(err, context.Canceled) || r.Context().Err() == context.Canceled {
+					return
+				}
+				g.pool.MarkFailure(cand.Provider.ID, 0, err.Error())
+				trace = append(trace, fmt.Sprintf("%s:net_err(%v)", cand.Provider.ID, err))
+				lastErr = err.Error()
+				lastStatus = 0
+				break
+			}
+
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				g.pool.MarkSuccess(cand.Provider.ID, ttftMs)
+				usage, respPreview, streamErr := writeUpstreamResponse(w, resp, inProto, translateMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
+				_ = resp.Body.Close()
+
+				rec := &store.RequestRecord{
+					Timestamp:        reqStart,
+					Agent:            agent,
+					Protocol:         inProto,
+					RequestedModel:   requestedModel,
+					ResolvedModel:    cand.UpstreamModel,
+					ProviderID:       cand.Provider.ID,
+					StatusCode:       resp.StatusCode,
+					Stream:           isStream,
+					TTFTMs:           ttftMs,
+					LatencyMs:        time.Since(reqStart).Milliseconds(),
+					InputTokens:      usage.InputTokens,
+					OutputTokens:     usage.OutputTokens,
+					CacheReadTokens:  usage.CacheReadTokens,
+					CacheWriteTokens: usage.CacheWriteTokens,
+					CostUSD:          calcProviderCost(cand.UpstreamModel, requestedModel, cand.Provider.PriceMultiplier, usage),
+					Retries:          attempt + keyTry,
+					FailoverTrace:    strings.Join(trace, " -> "),
+				}
+				if streamErr != nil {
+					rec.ErrorMsg = streamErr.Error()
+				}
+				if cfg.Defaults.LogPayloads {
+					rec.RequestPreview = truncatePreview(string(rawBody), 500)
+					rec.ResponsePreview = truncatePreview(respPreview, 500)
+				}
+				g.recordAndPublish(rec)
 				return
 			}
-			g.pool.MarkFailure(cand.Provider.ID, 0, err.Error())
-			trace = append(trace, fmt.Sprintf("%s:net_err(%v)", cand.Provider.ID, err))
-			lastErr = err.Error()
-			lastStatus = 0
-			continue
-		}
 
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			g.pool.MarkSuccess(cand.Provider.ID, ttftMs)
-			usage, respPreview, streamErr := writeUpstreamResponse(w, resp, inProto, translateMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
-			_ = resp.Body.Close()
-
-			rec := &store.RequestRecord{
-				Timestamp:        reqStart,
-				Agent:            agent,
-				Protocol:         inProto,
-				RequestedModel:   requestedModel,
-				ResolvedModel:    cand.UpstreamModel,
-				ProviderID:       cand.Provider.ID,
-				StatusCode:       resp.StatusCode,
-				Stream:           isStream,
-				TTFTMs:           ttftMs,
-				LatencyMs:        time.Since(reqStart).Milliseconds(),
-				InputTokens:      usage.InputTokens,
-				OutputTokens:     usage.OutputTokens,
-				CacheReadTokens:  usage.CacheReadTokens,
-				CacheWriteTokens: usage.CacheWriteTokens,
-				Retries:          attempt,
-				FailoverTrace:    strings.Join(trace, " -> "),
-			}
-			if streamErr != nil {
-				rec.ErrorMsg = streamErr.Error()
-			}
-			if cfg.Defaults.LogPayloads {
-				rec.RequestPreview = truncatePreview(string(rawBody), 500)
-				rec.ResponsePreview = truncatePreview(respPreview, 500)
-			}
-			g.recordAndPublish(rec)
-			return
-		}
-
-		// If an OpenAI-compat relay doesn't implement /v1/responses (404/405/501),
-		// transparently fall back to /v1/chat/completions with Responses <-> Chat translation.
-		if inProto == "openai-responses" && translateMode == translateNone &&
-			(resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-			_ = resp.Body.Close()
-			if fbReq, fbMode, fbErr := buildResponsesFallbackRequest(r.Context(), cand, rawBody, isStream); fbErr == nil {
-				fbStart := time.Now()
-				fbResp, fbDoErr := g.pool.HTTPClient(cand.Provider.ID).Do(fbReq)
-				if fbDoErr == nil {
-					fbTTFT := time.Since(fbStart).Milliseconds()
-					if fbResp.StatusCode >= 200 && fbResp.StatusCode < 300 {
-						g.pool.MarkSuccess(cand.Provider.ID, fbTTFT)
-						usage, respPreview, streamErr := writeUpstreamResponse(w, fbResp, inProto, fbMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
-						_ = fbResp.Body.Close()
-						rec := &store.RequestRecord{
-							Timestamp:        reqStart,
-							Agent:            agent,
-							Protocol:         inProto,
-							RequestedModel:   requestedModel,
-							ResolvedModel:    cand.UpstreamModel,
-							ProviderID:       cand.Provider.ID,
-							StatusCode:       fbResp.StatusCode,
-							Stream:           isStream,
-							TTFTMs:           fbTTFT,
-							LatencyMs:        time.Since(reqStart).Milliseconds(),
-							InputTokens:      usage.InputTokens,
-							OutputTokens:     usage.OutputTokens,
-							CacheReadTokens:  usage.CacheReadTokens,
-							CacheWriteTokens: usage.CacheWriteTokens,
-							Retries:          attempt,
-							FailoverTrace:    strings.Join(append(trace, cand.Provider.ID+":responses->chat"), " -> "),
+			// If an OpenAI-compat relay doesn't implement /v1/responses (404/405/501),
+			// transparently fall back to /v1/chat/completions with Responses <-> Chat translation.
+			if inProto == "openai-responses" && translateMode == translateNone &&
+				(resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				if fbReq, fbMode, fbErr := buildResponsesFallbackRequest(r.Context(), cand, apiKey, rawBody, isStream); fbErr == nil {
+					fbStart := time.Now()
+					fbResp, fbDoErr := g.pool.HTTPClient(cand.Provider.ID).Do(fbReq)
+					if fbDoErr == nil {
+						fbTTFT := time.Since(fbStart).Milliseconds()
+						if fbResp.StatusCode >= 200 && fbResp.StatusCode < 300 {
+							g.pool.MarkSuccess(cand.Provider.ID, fbTTFT)
+							usage, respPreview, streamErr := writeUpstreamResponse(w, fbResp, inProto, fbMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
+							_ = fbResp.Body.Close()
+							rec := &store.RequestRecord{
+								Timestamp:        reqStart,
+								Agent:            agent,
+								Protocol:         inProto,
+								RequestedModel:   requestedModel,
+								ResolvedModel:    cand.UpstreamModel,
+								ProviderID:       cand.Provider.ID,
+								StatusCode:       fbResp.StatusCode,
+								Stream:           isStream,
+								TTFTMs:           fbTTFT,
+								LatencyMs:        time.Since(reqStart).Milliseconds(),
+								InputTokens:      usage.InputTokens,
+								OutputTokens:     usage.OutputTokens,
+								CacheReadTokens:  usage.CacheReadTokens,
+								CacheWriteTokens: usage.CacheWriteTokens,
+								CostUSD:          calcProviderCost(cand.UpstreamModel, requestedModel, cand.Provider.PriceMultiplier, usage),
+								Retries:          attempt + keyTry,
+								FailoverTrace:    strings.Join(append(trace, cand.Provider.ID+":responses->chat"), " -> "),
+							}
+							if streamErr != nil {
+								rec.ErrorMsg = streamErr.Error()
+							}
+							if cfg.Defaults.LogPayloads {
+								rec.RequestPreview = truncatePreview(string(rawBody), 500)
+								rec.ResponsePreview = truncatePreview(respPreview, 500)
+							}
+							g.recordAndPublish(rec)
+							return
 						}
-						if streamErr != nil {
-							rec.ErrorMsg = streamErr.Error()
-						}
-						if cfg.Defaults.LogPayloads {
-							rec.RequestPreview = truncatePreview(string(rawBody), 500)
-							rec.ResponsePreview = truncatePreview(respPreview, 500)
-						}
-						g.recordAndPublish(rec)
-						return
+						resp = fbResp
+						lastTranslateMode = fbMode
 					}
-					resp = fbResp
-					lastTranslateMode = fbMode
 				}
 			}
-		}
 
-		// Non-2xx upstream response
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		_ = resp.Body.Close()
-		lastStatus = resp.StatusCode
-		lastBody = errBody
-		lastContentType = resp.Header.Get("Content-Type")
-		lastErr = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncatePreview(string(errBody), 180))
+			// Non-2xx upstream response
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			lastStatus = resp.StatusCode
+			lastBody = errBody
+			lastContentType = resp.Header.Get("Content-Type")
+			lastErr = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncatePreview(string(errBody), 180))
 
-		g.pool.MarkFailure(cand.Provider.ID, resp.StatusCode, lastErr)
-		trace = append(trace, fmt.Sprintf("%s:HTTP_%d", cand.Provider.ID, resp.StatusCode))
+			// If this provider has another healthy key in its pool, rotate key immediately without cooling the whole provider
+			if g.pool.MarkKeyFailure(cand.Provider.ID, apiKey, resp.StatusCode, lastErr) {
+				trace = append(trace, fmt.Sprintf("%s:key_rotate(HTTP_%d)", cand.Provider.ID, resp.StatusCode))
+				continue
+			}
 
-		// Retry on 429, 402, 5xx, 401, 403; stop immediately on 400/404/422 client errors
-		if !isRetryableStatus(resp.StatusCode) {
+			g.pool.MarkFailure(cand.Provider.ID, resp.StatusCode, lastErr)
+			trace = append(trace, fmt.Sprintf("%s:HTTP_%d", cand.Provider.ID, resp.StatusCode))
+
+			// Retry on 429, 402, 5xx, 401, 403; stop immediately on 400/404/422 client errors
+			if !isRetryableStatus(resp.StatusCode) {
+				goto allFailed
+			}
 			break
 		}
 	}
+
+allFailed:
 
 	// All candidates failed
 	statusOut := lastStatus
@@ -408,17 +424,35 @@ func anthropicURL(baseURL, path string) string {
 	return b + path
 }
 
+func calcProviderCost(resolvedModel, requestedModel string, multiplier float64, u protocol.Usage) float64 {
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheReadTokens == 0 && u.CacheWriteTokens == 0 {
+		return 0
+	}
+	model := resolvedModel
+	if model == "" {
+		model = requestedModel
+	}
+	cost := store.EstimateCost(model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens)
+	if multiplier > 0 {
+		cost *= multiplier
+	}
+	return cost
+}
+
 func buildUpstreamRequest(
 	ctx context.Context,
 	inHeaders http.Header,
 	cand router.Candidate,
+	apiKey string,
 	inProto, pathSuffix, rawQuery string,
 	rawBody []byte,
 	isStream bool,
 ) (*http.Request, string, error) {
 	pc := cand.Provider
 	pType := strings.ToLower(pc.Type)
-	apiKey := config.ResolveSecret(pc.APIKey)
+	if apiKey == "" {
+		apiKey = config.ResolveSecret(pc.APIKey)
+	}
 
 	var bodyOut []byte
 	var targetURL string
@@ -548,7 +582,7 @@ func buildUpstreamRequest(
 	return req, translateMode, nil
 }
 
-func buildResponsesFallbackRequest(ctx context.Context, cand router.Candidate, rawBody []byte, isStream bool) (*http.Request, string, error) {
+func buildResponsesFallbackRequest(ctx context.Context, cand router.Candidate, apiKey string, rawBody []byte, isStream bool) (*http.Request, string, error) {
 	pc := cand.Provider
 	bodyOut, _, err := protocol.ResponsesToChatCompletionsRequest(rawBody, cand.UpstreamModel)
 	if err != nil {
@@ -562,7 +596,10 @@ func buildResponsesFallbackRequest(ctx context.Context, cand router.Candidate, r
 	if isStream {
 		req.Header.Set("Accept", "text/event-stream")
 	}
-	if apiKey := config.ResolveSecret(pc.APIKey); apiKey != "" {
+	if apiKey == "" {
+		apiKey = config.ResolveSecret(pc.APIKey)
+	}
+	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	for k, v := range pc.Headers {

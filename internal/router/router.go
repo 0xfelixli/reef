@@ -296,7 +296,7 @@ func providerHasCreds(p config.ProviderConfig) bool {
 	if strings.EqualFold(p.Type, "ollama") {
 		return true
 	}
-	return strings.TrimSpace(config.ResolveSecret(p.APIKey)) != ""
+	return len(p.EffectiveAPIKeys()) > 0
 }
 
 // ListActiveModels returns only models backed by enabled, credentialed providers.

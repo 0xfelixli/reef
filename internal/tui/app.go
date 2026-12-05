@@ -929,6 +929,8 @@ func (m *Model) renderAgents() string {
 		st := "○ not synced"
 		if a.Connected {
 			st = "● synced"
+		} else if a.Drifted {
+			st = "◐ drifted"
 		}
 		modelStr := "(no active models)"
 		if len(m.activeModels) > 0 {

@@ -42,6 +42,11 @@ func runServe(cfgPath string) error {
 	gw := gateway.New(cfg, cfgPath, st)
 	adm := admin.NewServer(gw)
 
+	// Hot-reload config.yaml automatically when edited externally on disk
+	watchStop := make(chan struct{})
+	defer close(watchStop)
+	go watchConfigFile(cfgPath, gw, watchStop)
+
 	gwSrv := &http.Server{
 		Addr:    cfg.Server.Listen,
 		Handler: gw.Handler(),
@@ -171,4 +176,36 @@ func stopDaemon() error {
 	}
 	_ = os.Remove(config.PIDPath())
 	return nil
+}
+
+func watchConfigFile(path string, gw *gateway.Gateway, stop <-chan struct{}) {
+	if path == "" {
+		return
+	}
+	var lastMod time.Time
+	var lastSize int64
+	if fi, err := os.Stat(path); err == nil {
+		lastMod = fi.ModTime()
+		lastSize = fi.Size()
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			fi, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if !fi.ModTime().Equal(lastMod) || fi.Size() != lastSize {
+				lastMod = fi.ModTime()
+				lastSize = fi.Size()
+				if next, err := config.Load(path); err == nil {
+					_ = gw.UpdateConfig(next, false)
+				}
+			}
+		}
+	}
 }

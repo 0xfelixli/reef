@@ -639,7 +639,7 @@
       <div class="hd">
         <div>
           <h1>Agents</h1>
-          <p>Sync your active models directly into Codex CLI, Pi Agent, and Claude Code. Original configs are backed up automatically.</p>
+          <p>Sync your active models directly into Codex CLI, Pi Agent, Claude Code, OpenCode, and Gemini CLI. Original configs are backed up automatically.</p>
         </div>
         <div class="actions">
           <button class="btn" onclick="refreshAll(true)">Refresh</button>
@@ -811,6 +811,7 @@
           <input id="pfKey" class="input mono" type="password" placeholder="Paste API key (sk-…)" />
           <button class="btn btn-sm" type="button" onclick="toggleKeyVis()">Show</button>
           <button class="btn btn-primary btn-sm" type="button" id="testDraftBtn" onclick="testDraftProvider()">Test & fetch</button>
+          <button class="btn btn-sm" type="button" id="smokeDraftBtn" onclick="smokeDraftProvider()" title="Send a minimal real chat request to verify key & model">Smoke test</button>
         </div>
       </div>
 
@@ -844,7 +845,11 @@
           <div class="field"><label>Display name</label><input id="pfName" class="input" /></div>
         </div>
         <div class="field"><label>Base URL</label><input id="pfURL" class="input mono" placeholder="https://api.example.com/v1" /></div>
-        <div class="field"><label>Provider proxy (optional override)</label><input id="pfProxy" class="input mono" placeholder="Inherit global proxy (e.g. http://127.0.0.1:7890)" /></div>
+        <div class="field"><label>Backup API keys (optional, one per line — auto-rotates on 429/402)</label><textarea id="pfExtraKeys" class="input mono" rows="2" placeholder="sk-backup-1&#10;sk-backup-2" style="resize:vertical"></textarea></div>
+        <div class="field-2">
+          <div class="field"><label>Provider proxy (optional override)</label><input id="pfProxy" class="input mono" placeholder="Inherit global proxy" /></div>
+          <div class="field"><label>Cost multiplier (1.0 = official)</label><input id="pfMultiplier" class="input num" type="number" step="0.05" min="0" placeholder="1.0" /></div>
+        </div>
         <div class="field-2" style="margin-bottom:0">
           <div class="field" style="margin-bottom:0">
             <label>Protocol</label>
@@ -1179,7 +1184,15 @@ async function deleteRoute(name) {
 }
 
 function renderProviders() {
-  document.getElementById('provTable').innerHTML = state.providers.map(p => `
+  document.getElementById('provTable').innerHTML = state.providers.map(p => {
+    const meta = [
+      p.api_key_masked,
+      p.key_count > 1 ? `${p.active_key_count}/${p.key_count} keys` : '',
+      p.price_multiplier && p.price_multiplier !== 1 ? `${p.price_multiplier}x` : '',
+      p.balance_text || '',
+      p.proxy ? `via ${p.proxy}` : '',
+    ].filter(Boolean).join(' · ');
+    return `
     <tr>
       <td><label class="switch"><input type="checkbox" ${p.enabled ? 'checked' : ''} onchange="toggleProv('${escJS(p.id)}', this.checked)" /><span class="slider"></span></label></td>
       <td>
@@ -1188,7 +1201,7 @@ function renderProviders() {
       </td>
       <td>
         <div class="mono text-2" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.base_url)}</div>
-        <div class="mono muted">${esc(p.api_key_masked)}${p.proxy ? ` · via ${esc(p.proxy)}` : ''}</div>
+        <div class="mono muted">${esc(meta)}</div>
       </td>
       <td>
         ${statusHTML(p)}
@@ -1197,12 +1210,13 @@ function renderProviders() {
       <td class="mono text-2">${p.last_ttft_ms ? p.last_ttft_ms + ' ms' : '—'}</td>
       <td class="num text-2">${p.total_requests}<span class="muted"> / ${p.total_errors}</span></td>
       <td style="text-align:right;white-space:nowrap">
-        <button class="btn btn-quiet btn-sm" onclick="probeProvider('${escJS(p.id)}')">Probe</button>
+        <button class="btn btn-quiet btn-sm" onclick="smokeProvider('${escJS(p.id)}')" title="Send a minimal real chat request">Smoke</button>
+        <button class="btn btn-quiet btn-sm" onclick="checkBalance('${escJS(p.id)}')" title="Check account balance">Bal</button>
         <button class="btn btn-quiet btn-sm" onclick="editProvider('${escJS(p.id)}')">Edit</button>
         <button class="btn btn-danger btn-sm" onclick="deleteProvider('${escJS(p.id)}')">Delete</button>
       </td>
-    </tr>
-  `).join('') || '<tr><td colspan="7" class="empty">No providers yet. Click "Add provider" to connect an API key or relay.</td></tr>';
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="empty">No providers yet. Click "Add provider" to connect an API key or relay.</td></tr>';
 }
 
 function buildModelOptionsHTML(selectedVal, emptyLabel = '') {
@@ -1232,6 +1246,12 @@ function agentIconSVG(id) {
   if (id === 'pi') {
     return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M9 7v10"/><path d="M15 7v8a2 2 0 0 0 2 2h1"/></svg>`;
   }
+  if (id === 'opencode') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+  }
+  if (id === 'gemini') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+  }
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3z"/></svg>`;
 }
 
@@ -1244,7 +1264,9 @@ function renderAgents() {
   listEl.innerHTML = state.agents.map(a => {
     const badge = a.connected
       ? '<span style="font-size:12px;font-weight:500;color:var(--green)"><span class="dot"></span>Synced</span>'
-      : '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>';
+      : (a.drifted
+          ? '<span style="font-size:12px;font-weight:500;color:var(--amber)"><span class="dot warn"></span>Drifted</span>'
+          : '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>');
 
     const sp = shortPath(a.config_path);
     let subline = esc(sp);
@@ -1384,6 +1406,30 @@ async function probeProvider(id) {
   } catch (e) { toast(e.message, true); }
 }
 
+async function smokeProvider(id) {
+  toast(`Running real chat smoke test on ${id}…`);
+  try {
+    const res = await api('/api/providers/smoke-test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+    if (res.ok) {
+      toast(`${id} (${res.model}) OK in ${res.ttft_ms} ms: "${res.reply}"`);
+    } else {
+      toast(`${id} (${res.model}) failed: ${res.error}`, true);
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+async function checkBalance(id) {
+  try {
+    const res = await api('/api/providers/balance', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+    if (res.ok) {
+      toast(`${id} balance: ${res.balance}`);
+      refreshAll(true);
+    } else {
+      toast(res.error || 'Balance unavailable', true);
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
 async function clearCooldown(id) {
   await api('/api/providers/clear-cooldown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
   toast('Cooldowns reset');
@@ -1434,7 +1480,9 @@ function selectPreset(presetID) {
   document.getElementById('pfName').value = p.name;
   document.getElementById('pfType').value = p.type;
   document.getElementById('pfURL').value = p.url;
+  document.getElementById('pfExtraKeys').value = '';
   document.getElementById('pfProxy').value = '';
+  document.getElementById('pfMultiplier').value = '1';
   document.getElementById('pfPriority').value = state.providers.length + 1;
   document.getElementById('pfKey').value = '';
   document.getElementById('pfKey').type = 'password';
@@ -1474,7 +1522,10 @@ function editProvider(id) {
   document.getElementById('pfName').value = p.name || p.id;
   document.getElementById('pfType').value = p.type;
   document.getElementById('pfURL').value = p.base_url || '';
+  document.getElementById('pfExtraKeys').value = '';
+  document.getElementById('pfExtraKeys').placeholder = p.key_count > 1 ? `Leave blank to keep ${p.key_count - 1} backup key(s), or paste new ones` : 'sk-backup-1\nsk-backup-2';
   document.getElementById('pfProxy').value = p.proxy || '';
+  document.getElementById('pfMultiplier').value = p.price_multiplier || 1;
   document.getElementById('pfPriority').value = p.priority || 1;
   document.getElementById('pfKey').value = '';
   document.getElementById('pfKey').type = 'password';
@@ -1536,6 +1587,39 @@ async function testDraftProvider() {
     bar.textContent = e.message;
   } finally {
     btn.textContent = 'Test & fetch';
+    btn.disabled = false;
+  }
+}
+
+async function smokeDraftProvider() {
+  const btn = document.getElementById('smokeDraftBtn');
+  const bar = document.getElementById('testDraftResult');
+  btn.textContent = 'Testing…';
+  btn.disabled = true;
+  try {
+    const res = await api('/api/providers/smoke-test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: state.isEdit ? document.getElementById('pfID').value.trim() : '',
+        type: document.getElementById('pfType').value,
+        base_url: document.getElementById('pfURL').value.trim(),
+        api_key: document.getElementById('pfKey').value.trim(),
+        proxy: document.getElementById('pfProxy').value.trim(),
+        model: state.selectedModels[0] || '',
+      })
+    });
+    if (res.ok) {
+      bar.className = 'test-msg ok';
+      bar.textContent = `Smoke OK (${res.model}) in ${res.ttft_ms} ms — reply: "${res.reply}"`;
+    } else {
+      bar.className = 'test-msg err';
+      bar.textContent = `Smoke failed (${res.model}, ${res.ttft_ms || 0} ms): ${res.error || 'error'}`;
+    }
+  } catch (e) {
+    bar.className = 'test-msg err';
+    bar.textContent = e.message;
+  } finally {
+    btn.textContent = 'Smoke test';
     btn.disabled = false;
   }
 }
@@ -1646,11 +1730,15 @@ async function saveProvider() {
     const a = (state.modelAliases[m] || '').trim();
     if (a && a !== m) aliases[m] = a;
   }
+  const extraRaw = (document.getElementById('pfExtraKeys').value || '').trim();
+  const extraKeys = extraRaw ? extraRaw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean) : null;
+  const mult = parseFloat(document.getElementById('pfMultiplier').value);
   const pc = {
     id: document.getElementById('pfID').value.trim(),
     name: document.getElementById('pfName').value.trim(),
     type: document.getElementById('pfType').value,
     priority: parseInt(document.getElementById('pfPriority').value, 10) || 1,
+    price_multiplier: (!isNaN(mult) && mult > 0) ? mult : 1,
     base_url: document.getElementById('pfURL').value.trim(),
     proxy: document.getElementById('pfProxy').value.trim(),
     api_key: document.getElementById('pfKey').value.trim(),
@@ -1658,6 +1746,7 @@ async function saveProvider() {
     model_aliases: aliases,
     enabled: document.getElementById('pfEnabled').checked,
   };
+  if (extraKeys !== null) pc.api_keys = extraKeys;
   if (!pc.id) { toast('Provider ID is required', true); return; }
   try {
     await api('/api/providers/upsert', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(pc) });

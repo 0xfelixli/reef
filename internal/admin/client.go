@@ -130,6 +130,21 @@ func (c *Client) ProbeProvider(ctx context.Context, id string) ([]ProbeResult, e
 	return out, err
 }
 
+type SmokeTestResult struct {
+	OK         bool   `json:"ok"`
+	Model      string `json:"model"`
+	StatusCode int    `json:"status_code,omitempty"`
+	TTFTMs     int64  `json:"ttft_ms"`
+	Reply      string `json:"reply,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+func (c *Client) SmokeTestProvider(ctx context.Context, id, model string) (*SmokeTestResult, error) {
+	var out SmokeTestResult
+	err := c.postJSON(ctx, "/api/providers/smoke-test", map[string]any{"id": id, "model": model}, &out)
+	return &out, err
+}
+
 func (c *Client) ClearCooldown(ctx context.Context, id string) ([]provider.Snapshot, error) {
 	var out []provider.Snapshot
 	err := c.postJSON(ctx, "/api/providers/clear-cooldown", map[string]any{"id": id}, &out)

@@ -1,0 +1,9 @@
+/reef
+/bin/
+/dist/
+*.tar.gz
+*.sha256
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

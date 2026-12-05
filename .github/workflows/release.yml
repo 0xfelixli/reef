@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-14
+            arch: arm64
+          - os: macos-13
+            arch: amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Build binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          go build -trimpath \
+            -ldflags "-s -w -X github.com/0xfelixli/reef/internal/version.Version=${GITHUB_REF_NAME} -X github.com/0xfelixli/reef/internal/version.Commit=${SHORT_SHA} -X github.com/0xfelixli/reef/internal/version.Date=${BUILD_DATE}" \
+            -o reef ./cmd/reef
+          tar -czf "reef-darwin-${{ matrix.arch }}.tar.gz" reef
+          shasum -a 256 "reef-darwin-${{ matrix.arch }}.tar.gz" > "reef-darwin-${{ matrix.arch }}.tar.gz.sha256"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: reef-darwin-${{ matrix.arch }}
+          path: |
+            reef-darwin-${{ matrix.arch }}.tar.gz
+            reef-darwin-${{ matrix.arch }}.tar.gz.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/reef-darwin-arm64.tar.gz dist/reef-darwin-amd64.tar.gz --clobber
+          else
+            gh release create "$TAG" dist/reef-darwin-arm64.tar.gz dist/reef-darwin-amd64.tar.gz \
+              --title "$TAG" \
+              --generate-notes
+          fi
+
+      - name: Update Homebrew Tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew Tap update."
+            exit 0
+          fi
+          VERSION="${TAG#v}"
+          SHA_ARM64=$(awk '{print $1}' dist/reef-darwin-arm64.tar.gz.sha256)
+          SHA_AMD64=$(awk '{print $1}' dist/reef-darwin-amd64.tar.gz.sha256)
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/0xfelixli/homebrew-tap.git" tap
+          cat > tap/Formula/reef.rb <<EOF
+          class Reef < Formula
+            desc "Single-binary local AI gateway, failover router, WebUI & 5-tab TUI for coding agents"
+            homepage "https://github.com/0xfelixli/reef"
+            version "${VERSION}"
+            license "MIT"
+
+            on_arm do
+              url "https://github.com/0xfelixli/reef/releases/download/${TAG}/reef-darwin-arm64.tar.gz"
+              sha256 "${SHA_ARM64}"
+            end
+
+            on_intel do
+              url "https://github.com/0xfelixli/reef/releases/download/${TAG}/reef-darwin-amd64.tar.gz"
+              sha256 "${SHA_AMD64}"
+            end
+
+            def install
+              bin.install "reef"
+              generate_completions_from_executable(bin/"reef", "completion")
+            end
+
+            def caveats
+              <<~EOS
+                Quick start:
+                  reef init
+                  reef up
+                  reef web   # Open embedded WebUI (http://127.0.0.1:8318)
+                  reef tui   # Open 5-tab terminal dashboard
+
+                Sync coding agents:
+                  reef sync codex
+                  reef sync pi
+                  eval "\$(reef env claude)"
+              EOS
+            end
+
+            test do
+              assert_match "reef", shell_output("#{bin}/reef --help")
+            end
+          end
+          EOF
+          git -C tap config user.name "github-actions[bot]"
+          git -C tap config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C tap add Formula/reef.rb
+          git -C tap commit -m "reef ${VERSION}"
+          git -C tap push origin main

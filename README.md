@@ -1,0 +1,50 @@
+# reef
+
+**A single-binary local AI gateway, failover router, WebUI & 5-tab interactive TUI for coding agents.**
+
+Designed as a companion to `manta`: `manta` manages your network proxy layer, while `reef` manages all your local AI agents' model routing, failover, token observability, and cost control.
+
+## Highlights
+
+- **Single Go Binary, Zero External Dependencies**: Built-in HTTP gateway (`127.0.0.1:8317`), pure-Go SQLite metrics store (`~/.config/reef/reef.db`), local Admin API + SSE stream, embedded **WebUI** (`127.0.0.1:8318`), and 5-tab **Bubble Tea TUI**.
+- **Multi-Protocol & Cross-Protocol Translation**:
+  - Exposes `/v1/messages` (Anthropic), `/v1/chat/completions` & `/v1/responses` (OpenAI), `/v1beta/models/*` (Gemini), and `/v1/models`.
+  - Bidirectional **Anthropic Messages ↔ OpenAI Chat Completions** translation (including SSE streaming & tool calls).
+- **Provider Pooling & Automatic Failover**:
+  - Curated preset gallery + live `Test & Fetch` model discovery with multi-keyword search.
+  - Exponential-backoff cooldown on `429` / `402` / `5xx` / timeouts with instant pre-TTFT failover (never penalizes client-cancelled requests).
+  - Native upstream proxy support (1-click toggle for `manta` at `http://127.0.0.1:7890`).
+- **One-Click Agent Sync (with Automatic Backup & Restore)**:
+  - **Codex CLI** (`~/.codex/config.toml`)
+  - **Pi Agent** (`~/.pi/agent/models.json` & `settings.json`)
+  - **Claude Code** (`~/.claude/settings.json`)
+  - Plus shell export helper: `eval "$(reef env claude|codex|pi|opencode|gemini)"`.
+
+## Install
+
+### Homebrew (macOS)
+
+```bash
+brew install 0xfelixli/tap/reef
+```
+
+### From Source
+
+```bash
+go build -o reef ./cmd/reef
+mkdir -p ~/.local/bin && cp reef ~/.local/bin/reef
+```
+
+## Quick Start
+
+```bash
+reef init             # Initialize ~/.config/reef/config.yaml
+reef up               # Start background gateway (:8317) & WebUI (:8318)
+reef web              # Open embedded WebUI (Light / Dark)
+reef tui              # Open 5-tab terminal dashboard
+reef sync codex       # Sync gateway & model to Codex CLI
+reef sync pi          # Sync gateway & models to Pi Agent
+reef doctor           # Diagnose gateway, proxy, providers & agents
+reef restart          # Cleanly restart daemon
+reef down             # Stop daemon
+```

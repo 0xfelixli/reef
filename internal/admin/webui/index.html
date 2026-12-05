@@ -1,0 +1,1758 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>reef — Agent AI Gateway</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root, [data-theme="light"] {
+    --bg: #f4f4f5;
+    --rail: #f4f4f5;
+    --surface: #ffffff;
+    --subtle: #fafafa;
+    --hover: #f4f4f5;
+    --rule: rgba(9, 9, 11, 0.08);
+    --rule-strong: rgba(9, 9, 11, 0.14);
+    --ink: #09090b;
+    --ink-2: #52525b;
+    --ink-3: #8c8c98;
+    --primary: #18181b;
+    --primary-hover: #27272a;
+    --primary-ink: #ffffff;
+    --primary-soft: rgba(24, 24, 27, 0.06);
+    --focus-ring: rgba(24, 24, 27, 0.14);
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.12);
+    --red: #e11d48;
+    --red-soft: rgba(225, 29, 72, 0.10);
+    --amber: #d97706;
+    --modal-shadow: 0 20px 50px rgba(9, 9, 11, 0.14), 0 0 0 1px rgba(9, 9, 11, 0.08);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  }
+  [data-theme="dark"] {
+    --bg: #09090b;
+    --rail: #09090b;
+    --surface: #121215;
+    --subtle: #16161a;
+    --hover: #1c1c21;
+    --rule: rgba(255, 255, 255, 0.08);
+    --rule-strong: rgba(255, 255, 255, 0.15);
+    --ink: #fafafa;
+    --ink-2: #a1a1aa;
+    --ink-3: #71717a;
+    --primary: #fafafa;
+    --primary-hover: #e4e4e7;
+    --primary-ink: #09090b;
+    --primary-soft: rgba(255, 255, 255, 0.08);
+    --focus-ring: rgba(255, 255, 255, 0.18);
+    --green: #34d399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --red: #fb7185;
+    --red-soft: rgba(251, 113, 133, 0.14);
+    --amber: #fbbf24;
+    --modal-shadow: 0 28px 72px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  }
+
+  * { box-sizing: border-box; }
+  ::selection { background: var(--primary-soft); color: var(--ink); }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    font-size: 13.5px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+    display: flex; overflow: hidden;
+  }
+  .mono {
+    font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+    font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .num { font-variant-numeric: tabular-nums; }
+  .muted { color: var(--ink-3); }
+  .text-2 { color: var(--ink-2); }
+
+  /* Navigation Rail */
+  aside {
+    width: 224px; flex-shrink: 0; background: var(--rail);
+    border-right: 1px solid var(--rule);
+    display: flex; flex-direction: column; padding: 18px 12px 14px;
+    user-select: none;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 4px 10px 20px; }
+  .brand-mark {
+    width: 24px; height: 24px; border-radius: 6px;
+    background: var(--ink); color: var(--surface);
+    display: grid; place-items: center;
+  }
+  .brand-name { font-weight: 700; font-size: 15px; letter-spacing: -0.025em; }
+  .brand-ver { font-size: 11px; color: var(--ink-3); margin-left: auto; }
+
+  nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+  .nav-btn {
+    display: flex; align-items: center; gap: 9px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--ink-2); cursor: pointer;
+    font-family: inherit; font-size: 13.5px; font-weight: 500; text-align: left;
+    transition: background .12s, color .12s; width: 100%;
+  }
+  .nav-btn svg { width: 15px; height: 15px; stroke-width: 1.8; opacity: .7; flex-shrink: 0; }
+  .nav-btn:hover { background: var(--primary-soft); color: var(--ink); }
+  .nav-btn.active {
+    background: var(--surface); color: var(--ink); font-weight: 600;
+    border-color: var(--rule); box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+  .nav-btn.active svg { color: var(--ink); opacity: 1; }
+  .nav-count {
+    margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums;
+    color: var(--ink-3); font-weight: 500;
+  }
+
+  .rail-foot {
+    margin-top: auto; padding-top: 12px; border-top: 1px solid var(--rule);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .theme-seg {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+    background: var(--primary-soft); border-radius: 8px; padding: 3px;
+  }
+  .theme-opt {
+    border: none; background: transparent; color: var(--ink-2);
+    padding: 5px 8px; border-radius: 6px; font-family: inherit;
+    font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .theme-opt.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+  .gw-status {
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 9px;
+    padding: 9px 11px; font-size: 12px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .gw-line { display: flex; align-items: center; justify-content: space-between; }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--green);
+    display: inline-block; margin-right: 6px; vertical-align: middle;
+  }
+  .dot.off { background: var(--red); }
+  .dot.warn { background: var(--amber); }
+  .dot.idle { background: var(--ink-3); opacity: .45; }
+
+  /* Main Canvas */
+  .main { flex: 1; overflow-y: auto; padding: 32px 44px 64px; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  .hd {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 20px;
+    margin-bottom: 22px; flex-wrap: wrap;
+  }
+  .hd h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.025em; margin: 0; line-height: 1.2; }
+  .hd p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Grouped Surface Panel (macOS Inset Grouped style) */
+  .panel {
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 12px;
+    overflow: hidden;
+  }
+  .panel-pad { padding: 20px 22px; }
+
+  /* Buttons & Segmented */
+  .seg {
+    display: inline-flex; background: var(--primary-soft);
+    border-radius: 8px; padding: 3px; gap: 2px;
+  }
+  .seg button {
+    border: none; background: transparent; color: var(--ink-2); font-family: inherit;
+    padding: 4.5px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+  }
+  .seg button.active { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    font-family: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; flex-shrink: 0;
+    padding: 6.5px 13px; border-radius: 8px; cursor: pointer;
+    background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong);
+    box-shadow: 0 1px 1px rgba(0,0,0,0.03);
+    transition: background .12s, border-color .12s, opacity .12s;
+  }
+  .btn:hover { background: var(--subtle); }
+  .btn-primary {
+    background: var(--primary); color: var(--primary-ink); border-color: transparent; font-weight: 550;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 1px 2px rgba(0,0,0,0.10);
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-quiet { background: transparent; border-color: transparent; color: var(--ink-2); box-shadow: none; padding: 6px 9px; }
+  .btn-quiet:hover { background: var(--primary-soft); color: var(--ink); }
+  .btn-danger { background: transparent; border-color: transparent; color: var(--ink-3); box-shadow: none; padding: 6px 9px; }
+  .btn-danger:hover { background: var(--red-soft); color: var(--red); }
+  .btn-sm { padding: 5px 11px; font-size: 12.5px; border-radius: 7px; }
+
+  /* Overview Metric Strip inside clean grouped surface */
+  .metrics {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 12px;
+    margin-bottom: 18px;
+  }
+  .metric { padding: 18px 20px; border-left: 1px solid var(--rule); }
+  .metric:first-child { border-left: none; }
+  .metric-label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  .metric-val {
+    font-size: 26px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.15;
+    margin: 6px 0 3px; font-variant-numeric: tabular-nums;
+  }
+  .metric-sub { font-size: 12px; color: var(--ink-3); }
+
+  /* Activity Bar */
+  .section { margin-bottom: 18px; }
+  .section-hd {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .section-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+  .chart { height: 72px; display: flex; align-items: flex-end; gap: 5px; padding-top: 6px; }
+  .bar-wrap { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+  .bar {
+    width: 100%; border-radius: 3px; min-height: 3px;
+    background: var(--rule-strong); transition: height .2s;
+  }
+  .bar.has { background: var(--ink); opacity: .78; }
+
+  /* Split Open Lists */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 860px) {
+    aside { width: 64px; padding: 14px 8px; }
+    .brand-name, .brand-ver, .nav-btn span, .nav-count, .gw-status, .theme-seg { display: none; }
+    .main { padding: 20px; }
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .metric:nth-child(3) { border-left: none; border-top: 1px solid var(--rule); }
+    .metric:nth-child(4) { border-top: 1px solid var(--rule); }
+    .two-col { grid-template-columns: 1fr; }
+  }
+
+  /* Clean Hairline Tables */
+  table { width: 100%; border-collapse: collapse; }
+  th {
+    text-align: left; font-size: 11.5px; font-weight: 500; color: var(--ink-3);
+    padding: 10px 18px; border-bottom: 1px solid var(--rule); background: var(--subtle);
+  }
+  td { padding: 12px 18px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--subtle); }
+
+  /* Toggle Switch (Emerald active, not harsh blue) */
+  .switch { position: relative; display: inline-block; width: 34px; height: 20px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0; background: var(--rule-strong);
+    border-radius: 999px; transition: .16s;
+  }
+  .slider:before {
+    position: absolute; content: ""; height: 16px; width: 16px; left: 2px; top: 2px;
+    background: #ffffff; border-radius: 50%; transition: .16s;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch input:checked + .slider:before { transform: translateX(14px); }
+
+  /* Agent Rows (Pixel-Aligned Inset Grouped Panel) */
+  .agent-row {
+    display: grid; grid-template-columns: minmax(220px, 1fr) minmax(260px, 340px) 154px;
+    gap: 24px; align-items: start;
+    padding: 20px 22px; border-bottom: 1px solid var(--rule);
+  }
+  .agent-row:last-child { border-bottom: none; }
+  @media (max-width: 820px) { .agent-row { grid-template-columns: 1fr; gap: 14px; } }
+  .agent-id { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+  .agent-icon {
+    width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+    background: var(--subtle); border: 1px solid var(--rule);
+    display: grid; place-items: center; color: var(--ink);
+  }
+  .agent-name { font-size: 14.5px; font-weight: 600; letter-spacing: -0.015em; display: flex; align-items: center; gap: 8px; }
+  .agent-path {
+    font-size: 12px; color: var(--ink-3); margin-top: 3px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px;
+  }
+  .agent-controls { display: flex; flex-direction: column; gap: 10px; }
+  .agent-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 21px; }
+
+  /* Custom-styled Inputs & Selects (no ugly native browser chrome!) */
+  .input {
+    width: 100%; background: var(--surface); border: 1px solid var(--rule-strong);
+    border-radius: 8px; padding: 7.5px 11px; color: var(--ink);
+    font-family: inherit; font-size: 13px; outline: none;
+    box-shadow: 0 1px 1px rgba(0,0,0,0.02);
+    transition: border-color .12s, box-shadow .12s;
+  }
+  select.input {
+    appearance: none; -webkit-appearance: none;
+    background-image: var(--chevron); background-repeat: no-repeat;
+    background-position: right 10px center; background-size: 14px;
+    padding-right: 32px; cursor: pointer;
+  }
+  .input:hover { border-color: var(--ink-3); }
+  .input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus-ring); }
+  .field { margin-bottom: 16px; }
+  .field label {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 500; color: var(--ink-2); margin-bottom: 5px;
+  }
+  .field-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  /* Settings Rows */
+  .set-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    padding: 15px 22px; border-bottom: 1px solid var(--rule);
+  }
+  .set-row:last-child { border-bottom: none; }
+  .set-label { font-weight: 550; font-size: 13.5px; }
+  .set-desc { font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+
+  .cmd-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 12px; border-radius: 8px; background: var(--subtle); border: 1px solid var(--rule);
+    margin-top: 6px;
+  }
+
+  /* Modal & Preset Picker */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.35); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 640px; max-height: 88vh; overflow-y: auto;
+    background: var(--surface); border-radius: 14px; padding: 26px 28px;
+    box-shadow: var(--modal-shadow);
+  }
+  .modal-hd { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
+  .modal-title { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+  .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 540px) { .preset-grid { grid-template-columns: 1fr; } }
+  .preset-item {
+    display: flex; flex-direction: column; gap: 2px; padding: 14px 16px;
+    border-radius: 10px; background: var(--surface); border: 1px solid var(--rule);
+    cursor: pointer; text-align: left; font-family: inherit;
+    transition: border-color .12s, background .12s;
+  }
+  .preset-item:hover { border-color: var(--ink); background: var(--subtle); }
+  .preset-title { font-weight: 600; font-size: 14px; color: var(--ink); }
+  .preset-desc { font-size: 12px; color: var(--ink-2); }
+
+  .test-msg {
+    display: none; padding: 10px 13px; border-radius: 8px; font-size: 13px;
+    font-weight: 500; margin-bottom: 16px;
+  }
+  .test-msg.ok { display: block; background: var(--green-soft); color: var(--green); }
+  .test-msg.err { display: block; background: var(--red-soft); color: var(--red); }
+
+  /* Model Picker + Inline Alias Rows */
+  .picker { border: 1px solid var(--rule-strong); border-radius: 10px; overflow: hidden; background: var(--surface); }
+  .picker-sel {
+    display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; min-height: 40px;
+    max-height: 168px; overflow-y: auto;
+    background: var(--subtle); border-bottom: 1px solid var(--rule);
+  }
+  .alias-row {
+    display: grid; grid-template-columns: minmax(0, 1.2fr) auto minmax(0, 1fr) auto;
+    gap: 8px; align-items: center;
+    padding: 5px 8px; border-radius: 8px;
+    background: var(--surface); border: 1px solid var(--rule);
+  }
+  .alias-up {
+    font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11.5px; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .alias-arrow { font-size: 11.5px; color: var(--ink-3); user-select: none; }
+  .alias-input {
+    width: 100%; border: 1px solid transparent; background: var(--subtle);
+    border-radius: 6px; padding: 4px 8px; color: var(--ink);
+    font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11.5px; outline: none;
+    transition: border-color .12s, background .12s;
+  }
+  .alias-input:hover { border-color: var(--rule-strong); }
+  .alias-input:focus { border-color: var(--ink); background: var(--surface); }
+  .alias-del {
+    border: none; background: transparent; color: var(--ink-3); cursor: pointer;
+    width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; font-size: 15px; line-height: 1;
+  }
+  .alias-del:hover { background: var(--red-soft); color: var(--red); }
+  .picker-search {
+    display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--rule);
+  }
+  .picker-search input {
+    flex: 1; border: none; background: transparent; color: var(--ink);
+    font-family: inherit; font-size: 13px; outline: none;
+  }
+  .picker-list {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; max-height: 164px; overflow-y: auto;
+  }
+  .m-opt {
+    padding: 4.5px 9px; border-radius: 6px; border: 1px solid var(--rule);
+    background: var(--subtle); color: var(--ink-2); cursor: pointer;
+    font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11.5px;
+    transition: background .1s, border-color .1s, color .1s;
+  }
+  .m-opt:hover { background: var(--hover); color: var(--ink); border-color: var(--rule-strong); }
+  .m-opt.on { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); font-weight: 500; }
+  .picker-foot {
+    display: flex; justify-content: space-between; padding: 7px 12px;
+    border-top: 1px solid var(--rule); font-size: 11.5px; color: var(--ink-3); background: var(--subtle);
+  }
+
+  details.adv {
+    border: 1px solid var(--rule); border-radius: 9px; padding: 10px 14px;
+    margin-bottom: 16px; background: var(--subtle);
+  }
+  details.adv summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+  details.adv[open] summary { margin-bottom: 14px; }
+
+  /* Drawer & Toast */
+  .drawer-bg {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.25); backdrop-filter: blur(2px);
+    display: none; justify-content: flex-end; z-index: 40;
+  }
+  .drawer-bg.open { display: flex; }
+  .drawer {
+    width: 440px; max-width: 92vw; height: 100%; background: var(--surface);
+    border-left: 1px solid var(--rule); padding: 26px 28px; overflow-y: auto;
+    box-shadow: -16px 0 40px rgba(0, 0, 0, 0.12);
+  }
+  .kv { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 13px; }
+  .pre {
+    background: var(--subtle); border: 1px solid var(--rule); border-radius: 8px;
+    padding: 12px; white-space: pre-wrap; word-break: break-all; margin-top: 8px;
+  }
+
+  .status-code { font-weight: 600; font-size: 12px; padding: 2px 7px; border-radius: 5px; }
+  .sc-ok { background: var(--green-soft); color: var(--green); }
+  .sc-err { background: var(--red-soft); color: var(--red); }
+
+  .toast {
+    position: fixed; bottom: 24px; right: 28px; z-index: 60;
+    background: var(--ink); color: var(--surface);
+    padding: 10px 16px; border-radius: 9px; font-size: 13px; font-weight: 500;
+    box-shadow: var(--modal-shadow); display: none;
+  }
+  .toast.show { display: block; }
+  .toast.err { background: var(--red); color: #ffffff; }
+  .empty { padding: 36px 0; text-align: center; color: var(--ink-3); font-size: 13.5px; }
+</style>
+</head>
+<body>
+
+<aside>
+  <div class="brand">
+    <div class="brand-mark">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+      </svg>
+    </div>
+    <span class="brand-name">reef</span>
+    <span class="brand-ver mono" id="brandVer">v0.1</span>
+  </div>
+
+  <nav>
+    <button class="nav-btn active" data-tab="dashboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+      <span>Overview</span>
+    </button>
+    <button class="nav-btn" data-tab="providers">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+      <span>Providers</span>
+      <span class="nav-count" id="navProvCount">0</span>
+    </button>
+    <button class="nav-btn" data-tab="routes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6h7M6 8.5V15a3 3 0 0 0 3 3h6.5"/></svg>
+      <span>Routes</span>
+      <span class="nav-count" id="navRouteCount">0</span>
+    </button>
+    <button class="nav-btn" data-tab="agents">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+      <span>Agents</span>
+      <span class="nav-count" id="navAgentCount">0</span>
+    </button>
+    <button class="nav-btn" data-tab="traffic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Traffic</span>
+    </button>
+    <button class="nav-btn" data-tab="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+
+  <div class="rail-foot">
+    <div class="theme-seg">
+      <button class="theme-opt active" id="btnLight" onclick="setTheme('light')">Light</button>
+      <button class="theme-opt" id="btnDark" onclick="setTheme('dark')">Dark</button>
+    </div>
+    <div class="gw-status">
+      <div class="gw-line">
+        <span><span id="liveDot" class="dot"></span><strong id="liveText" style="font-weight:600">Gateway live</strong></span>
+        <span class="muted" id="liveMode" style="font-size:11px">Auto</span>
+      </div>
+      <div class="mono muted" id="liveAddr">127.0.0.1:8317</div>
+    </div>
+  </div>
+</aside>
+
+<main class="main">
+  <div class="wrap">
+
+    <!-- OVERVIEW -->
+    <section id="view-dashboard" class="view active">
+      <div class="hd">
+        <div>
+          <h1>Overview</h1>
+          <p>Live traffic, provider health, and spend across your local coding agents.</p>
+        </div>
+        <div class="actions">
+          <div class="seg">
+            <button class="active" onclick="setWindow('today', this)">Today</button>
+            <button onclick="setWindow('24h', this)">24h</button>
+            <button onclick="setWindow('7d', this)">7d</button>
+          </div>
+          <button class="btn" onclick="probeProvider('*')">Probe all</button>
+          <button class="btn btn-primary" onclick="openAddProvider()">Add provider</button>
+        </div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-label">Requests</div>
+          <div class="metric-val" id="kpiReqs">0</div>
+          <div class="metric-sub" id="kpiActive">0 active</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Total tokens</div>
+          <div class="metric-val" id="kpiTok">0</div>
+          <div class="metric-sub" id="kpiTokBreak">0 input, 0 output</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Estimated cost</div>
+          <div class="metric-val" id="kpiCost">$0.000</div>
+          <div class="metric-sub" id="kpiBudget">No daily cap</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">Average TTFT</div>
+          <div class="metric-val" id="kpiTTFT">0 ms</div>
+          <div class="metric-sub" id="kpiErr">0.0% errors</div>
+        </div>
+      </div>
+
+      <div class="panel panel-pad section">
+        <div class="section-hd">
+          <span class="section-title">Request activity (last 2 hours)</span>
+          <span class="muted" style="font-size:12.5px" id="dashProxy">Direct connection</span>
+        </div>
+        <div class="chart" id="sparkline"></div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="section-hd" style="padding:16px 18px 0">
+            <span class="section-title">Providers</span>
+            <button class="btn btn-quiet btn-sm" onclick="switchTab('providers')">Manage</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Status</th><th style="text-align:right">Latency</th></tr></thead>
+            <tbody id="dashProviders"></tbody>
+          </table>
+        </div>
+        <div class="panel">
+          <div class="section-hd" style="padding:16px 18px 0">
+            <span class="section-title">Spend by agent</span>
+            <button class="btn btn-quiet btn-sm" onclick="switchTab('traffic')">View traffic</button>
+          </div>
+          <table>
+            <thead><tr><th>Agent</th><th>Reqs</th><th>Tokens</th><th style="text-align:right">Cost</th></tr></thead>
+            <tbody id="dashAgents"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- PROVIDERS -->
+    <section id="view-providers" class="view">
+      <div class="hd">
+        <div>
+          <h1>Providers</h1>
+          <p>Pool API keys, compatible relays, and local servers. Higher priority runs first with automatic failover.</p>
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="clearCooldown('*')">Reset cooldowns</button>
+          <button class="btn" onclick="probeProvider('*')">Probe all</button>
+          <button class="btn btn-primary" onclick="openAddProvider()">Add provider</button>
+        </div>
+      </div>
+      <div class="panel">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:52px">Active</th>
+              <th>Provider</th>
+              <th>Endpoint and key</th>
+              <th>Status</th>
+              <th>TTFT</th>
+              <th>Requests</th>
+              <th style="text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="provTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ROUTES -->
+    <section id="view-routes" class="view">
+      <div class="hd">
+        <div>
+          <h1>Routes</h1>
+          <p>Define failover or weighted round-robin chains across multiple providers for a single model name.</p>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" onclick="openRouteModal(null)">Add route</button>
+        </div>
+      </div>
+      <div class="panel">
+        <table>
+          <thead>
+            <tr>
+              <th>Model / Route</th>
+              <th style="width:145px">Strategy</th>
+              <th>Target chain (click to pin primary)</th>
+              <th style="text-align:right;width:130px">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="routesTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- AGENTS -->
+    <section id="view-agents" class="view">
+      <div class="hd">
+        <div>
+          <h1>Agents</h1>
+          <p>Sync your active models directly into Codex CLI, Pi Agent, and Claude Code. Original configs are backed up automatically.</p>
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="refreshAll(true)">Refresh</button>
+        </div>
+      </div>
+      <div class="panel" id="agentsList"></div>
+    </section>
+
+    <!-- TRAFFIC -->
+    <section id="view-traffic" class="view">
+      <div class="hd">
+        <div>
+          <h1>Traffic</h1>
+          <p>Real-time request log. Select any row to inspect failover trace and token usage.</p>
+        </div>
+        <div class="actions">
+          <input id="trafficSearch" class="input" style="width:230px" placeholder="Filter by agent, model, provider…" oninput="renderTraffic()" />
+          <label class="btn" style="gap:7px">
+            <input type="checkbox" id="errorsOnly" onchange="refreshAll(true)" style="margin:0" /> Errors only
+          </label>
+          <button class="btn" onclick="refreshAll(true)">Refresh</button>
+        </div>
+      </div>
+      <div class="panel">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Agent</th><th>Model</th><th>Provider</th><th>Status</th><th>TTFT</th><th>Total</th><th>Tokens</th><th style="text-align:right">Cost</th></tr>
+          </thead>
+          <tbody id="trafficTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view">
+      <div class="hd">
+        <div>
+          <h1>Settings</h1>
+          <p>Routing mode, upstream proxy, budget limits, and shell helpers.</p>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" onclick="saveSettings()">Save changes</button>
+        </div>
+      </div>
+
+      <div class="panel section">
+        <div class="set-row">
+          <div>
+            <div class="set-label">Routing mode</div>
+            <div class="set-desc">Failover automatically switches to the next healthy provider on 429 or 5xx errors.</div>
+          </div>
+          <select id="setRouteMode" class="input" style="width:240px">
+            <option value="auto">Automatic failover</option>
+            <option value="manual">Manual (pin primary)</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-label">Upstream proxy</div>
+            <div class="set-desc">Route outbound provider calls through a local HTTP proxy such as manta.</div>
+          </div>
+          <div style="display:flex;gap:8px;width:340px">
+            <input id="setProxy" class="input mono" placeholder="Direct (none)" />
+            <button class="btn" type="button" style="white-space:nowrap" onclick="document.getElementById('setProxy').value='http://127.0.0.1:7890'">Use manta</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-label">Daily budget (USD)</div>
+            <div class="set-desc">Warn threshold and optional hard cap (0 disables the cap).</div>
+          </div>
+          <div style="display:flex;gap:8px;width:240px">
+            <input id="setWarn" class="input num" type="number" step="0.5" min="0" placeholder="Warn" />
+            <input id="setLimit" class="input num" type="number" step="1" min="0" placeholder="Cap" />
+          </div>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-label">Enforce daily hard cap</div>
+            <div class="set-desc">Return HTTP 429 once estimated daily spend reaches the cap.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="setHardStop" /><span class="slider"></span></label>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-label">Store payload previews</div>
+            <div class="set-desc">Save truncated request and response snippets in SQLite for debugging.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="setLogPayloads" /><span class="slider"></span></label>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-label">Log retention (days)</div>
+            <div class="set-desc">Automatically prune request history older than this many days on startup.</div>
+          </div>
+          <input id="setRetention" class="input num" type="number" step="1" min="1" max="365" style="width:120px" />
+        </div>
+      </div>
+
+      <div class="panel panel-pad section">
+        <div class="section-hd">
+          <span class="section-title">Shell commands</span>
+          <span class="mono muted" id="connectAddr">http://127.0.0.1:8317</span>
+        </div>
+        <div class="two-col" style="gap:16px">
+          <div>
+            <div class="muted" style="font-size:12px">Codex CLI</div>
+            <div class="cmd-line"><code class="mono" id="snipCodex">reef sync codex</code><button class="btn btn-sm" onclick="copyText('snipCodex')">Copy</button></div>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px">Pi Agent</div>
+            <div class="cmd-line"><code class="mono" id="snipPi">reef sync pi</code><button class="btn btn-sm" onclick="copyText('snipPi')">Copy</button></div>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px">Claude Code</div>
+            <div class="cmd-line"><code class="mono" id="snipClaude">eval "$(reef env claude)"</code><button class="btn btn-sm" onclick="copyText('snipClaude')">Copy</button></div>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px">OpenCode</div>
+            <div class="cmd-line"><code class="mono" id="snipOpenCode">eval "$(reef env opencode)"</code><button class="btn btn-sm" onclick="copyText('snipOpenCode')">Copy</button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<!-- TRAFFIC INSPECTOR -->
+<div id="trafficDrawer" class="drawer-bg" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="drawer">
+    <div class="modal-hd">
+      <div class="modal-title" id="drawerTitle">Request detail</div>
+      <button class="btn btn-quiet btn-sm" onclick="document.getElementById('trafficDrawer').classList.remove('open')">Close</button>
+    </div>
+    <div id="drawerBody"></div>
+  </div>
+</div>
+
+<!-- ADD / EDIT PROVIDER MODAL -->
+<div id="provModal" class="modal-bg" onclick="if(event.target===this)closeModal('provModal')">
+  <div class="modal">
+    <div id="provStep1">
+      <div class="modal-hd">
+        <div>
+          <div class="modal-title">Add provider</div>
+          <div class="text-2" style="font-size:13px;margin-top:2px">Choose a preset or connect any OpenAI / Anthropic compatible relay.</div>
+        </div>
+        <button class="btn btn-quiet btn-sm" onclick="closeModal('provModal')">Close</button>
+      </div>
+      <div class="preset-grid" id="presetGrid"></div>
+    </div>
+
+    <div id="provStep2" style="display:none">
+      <div class="modal-hd">
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="btn btn-quiet btn-sm" id="backPresetBtn" onclick="showStep1()">Back</button>
+          <div class="modal-title" id="provStep2Title">Configure provider</div>
+        </div>
+        <button class="btn btn-quiet btn-sm" onclick="closeModal('provModal')">Close</button>
+      </div>
+
+      <div class="field">
+        <label>
+          <span>API key</span>
+          <button type="button" class="btn btn-quiet btn-sm" id="envChipBtn" style="padding:2px 6px;font-size:11.5px" onclick="fillEnvVar()">Use env var</button>
+        </label>
+        <div style="display:flex;gap:8px">
+          <input id="pfKey" class="input mono" type="password" placeholder="Paste API key (sk-…)" />
+          <button class="btn btn-sm" type="button" onclick="toggleKeyVis()">Show</button>
+          <button class="btn btn-primary btn-sm" type="button" id="testDraftBtn" onclick="testDraftProvider()">Test & fetch</button>
+        </div>
+      </div>
+
+      <div id="testDraftResult" class="test-msg"></div>
+
+      <div class="field">
+        <label>
+          <span>Exposed models <span class="muted num" id="selModelCount" style="font-weight:400">(0 selected)</span></span>
+          <button type="button" class="btn btn-quiet btn-sm" style="padding:2px 6px;font-size:11.5px" onclick="clearSelectedModels()">Clear all</button>
+        </label>
+        <div class="picker">
+          <div class="picker-sel" id="selectedModelsBar"></div>
+          <div class="picker-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--ink-3);flex-shrink:0"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="modelSearch" placeholder="Search models (e.g. claude, deepseek, gpt) or press Enter to add…" oninput="debouncedModelRender()" onkeydown="handleModelSearchKey(event)" />
+            <button type="button" class="btn btn-quiet btn-sm" id="addCustomModelBtn" style="padding:2px 7px;font-size:11.5px;display:none" onclick="addCustomModelFromSearch()">Add</button>
+            <button type="button" class="btn btn-quiet btn-sm" id="selectFilteredBtn" style="padding:2px 7px;font-size:11.5px;display:none" onclick="selectFilteredModels()">Select shown</button>
+          </div>
+          <div class="picker-list" id="fetchedModels"></div>
+          <div class="picker-foot">
+            <span id="modelCountHint">0 models</span>
+            <span>Enter to add custom</span>
+          </div>
+        </div>
+      </div>
+
+      <details class="adv" id="pfAdv">
+        <summary>Endpoint and protocol settings</summary>
+        <div class="field-2">
+          <div class="field"><label>Provider ID</label><input id="pfID" class="input mono" /></div>
+          <div class="field"><label>Display name</label><input id="pfName" class="input" /></div>
+        </div>
+        <div class="field"><label>Base URL</label><input id="pfURL" class="input mono" placeholder="https://api.example.com/v1" /></div>
+        <div class="field"><label>Provider proxy (optional override)</label><input id="pfProxy" class="input mono" placeholder="Inherit global proxy (e.g. http://127.0.0.1:7890)" /></div>
+        <div class="field-2" style="margin-bottom:0">
+          <div class="field" style="margin-bottom:0">
+            <label>Protocol</label>
+            <select id="pfType" class="input">
+              <option value="anthropic">Anthropic (/v1/messages)</option>
+              <option value="openai">OpenAI (/v1/chat/completions)</option>
+              <option value="openai-compat">OpenAI compatible</option>
+              <option value="gemini">Google Gemini</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom:0"><label>Priority (1 = highest)</label><input id="pfPriority" class="input num" type="number" value="1" min="1" /></div>
+        </div>
+      </details>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;padding-top:4px">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+          <span class="switch"><input type="checkbox" id="pfEnabled" checked /><span class="slider"></span></span>
+          <span class="text-2" style="font-size:13px">Enabled</span>
+        </label>
+        <div class="actions">
+          <button class="btn" onclick="closeModal('provModal')">Cancel</button>
+          <button class="btn btn-primary" onclick="saveProvider()">Save provider</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ADD / EDIT ROUTE MODAL -->
+<div id="routeModal" class="modal-bg" onclick="if(event.target===this)closeModal('routeModal')">
+  <div class="modal">
+    <div class="modal-hd">
+      <div class="modal-title" id="routeModalTitle">Add route</div>
+      <button class="btn btn-quiet btn-sm" onclick="closeModal('routeModal')">Close</button>
+    </div>
+    <div class="field-2">
+      <div class="field">
+        <label>Route / exposed model name</label>
+        <input id="rfName" class="input mono" placeholder="e.g. claude-sonnet-4-6" />
+      </div>
+      <div class="field">
+        <label>Strategy</label>
+        <select id="rfStrategy" class="input">
+          <option value="failover">Failover (ordered)</option>
+          <option value="round-robin">Round-robin (weighted)</option>
+          <option value="manual">Manual (pin active)</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label>
+        <span>Targets</span>
+        <button type="button" class="btn btn-quiet btn-sm" style="padding:2px 6px;font-size:11.5px" onclick="addRouteTargetRow()">+ Add target</button>
+      </label>
+      <div id="rfTargets" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px">
+      <button class="btn" onclick="closeModal('routeModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveRoute()">Save route</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const PRESETS = [
+  { id:'anthropic', name:'Anthropic', type:'anthropic', url:'https://api.anthropic.com', env:'ANTHROPIC_API_KEY', sub:'Claude Opus, Sonnet, Haiku', models:['claude-sonnet-4-6','claude-opus-4-6','claude-haiku-4-5'] },
+  { id:'openai', name:'OpenAI', type:'openai', url:'https://api.openai.com/v1', env:'OPENAI_API_KEY', sub:'GPT-5, GPT-4.1, o4-mini', models:['gpt-5','gpt-4.1','gpt-4o','o4-mini'] },
+  { id:'gemini', name:'Google Gemini', type:'gemini', url:'https://generativelanguage.googleapis.com', env:'GEMINI_API_KEY', sub:'Gemini 2.5 Pro and Flash', models:['gemini-2.5-pro','gemini-2.5-flash'] },
+  { id:'deepseek', name:'DeepSeek', type:'openai-compat', url:'https://api.deepseek.com/v1', env:'DEEPSEEK_API_KEY', sub:'DeepSeek V3 and R1', models:['deepseek-chat','deepseek-reasoner'] },
+  { id:'openrouter', name:'OpenRouter', type:'openai-compat', url:'https://openrouter.ai/api/v1', env:'OPENROUTER_API_KEY', sub:'Unified multi-model router', models:['anthropic/claude-sonnet-4.6','openai/gpt-4.1','deepseek/deepseek-chat'] },
+  { id:'ollama', name:'Ollama', type:'ollama', url:'http://127.0.0.1:11434/v1', env:'', sub:'Local models, no key required', models:['qwen2.5-coder:32b','llama3.3'], local:true },
+  { id:'custom-openai', name:'Custom OpenAI relay', type:'openai-compat', url:'', env:'', sub:'New-API, One-API, or compatible endpoint', models:[], custom:true },
+  { id:'custom-anthropic', name:'Custom Anthropic relay', type:'anthropic', url:'', env:'', sub:'Claude-compatible endpoint', models:[], custom:true },
+];
+
+const state = {
+  tab: 'dashboard', status: null, providers: [], routes: [], stats: null, traffic: [],
+  agents: [], activeModels: [], window: 'today',
+  activePreset: null, isEdit: false, fetchedModels: [], selectedModels: [], modelAliases: {},
+  routeTargets: [],
+  lastHash: ''
+};
+
+function setTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('reef-theme', theme);
+  document.getElementById('btnLight').classList.toggle('active', theme === 'light');
+  document.getElementById('btnDark').classList.toggle('active', theme === 'dark');
+}
+setTheme(localStorage.getItem('reef-theme') || 'light');
+
+function switchTab(name) {
+  state.tab = name;
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  renderActiveView();
+}
+document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+
+function toast(msg, isErr = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function fmtTok(n) {
+  if (!n) return '0';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
+  return String(n);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function escJS(s) {
+  return esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+}
+
+function statusHTML(p) {
+  if (p.state === 'healthy') return '<span><span class="dot"></span>Healthy</span>';
+  if (p.state === 'cooldown') return `<span style="color:var(--red)"><span class="dot off"></span>Cooldown ${p.cooldown_sec}s</span>`;
+  if (p.state === 'degraded') return `<span style="color:var(--amber)"><span class="dot warn"></span>Degraded</span>`;
+  return '<span class="muted"><span class="dot idle"></span>Disabled</span>';
+}
+
+let inflight = false;
+async function refreshAll(force = false) {
+  if (inflight || (document.hidden && !force)) return;
+  inflight = true;
+  try {
+    const onlyErr = document.getElementById('errorsOnly')?.checked ? '&errors=1' : '';
+    const data = await api(`/api/bootstrap?window=${encodeURIComponent(state.window)}${onlyErr}`);
+    const hash = JSON.stringify([data.status?.active_requests, data.status?.route_mode, data.status?.proxy, data.providers, data.routes, data.stats, data.traffic?.length, data.traffic?.[0]?.id, data.agents, data.active_models]);
+    state.status = data.status;
+    state.providers = data.providers || [];
+    state.routes = data.routes || [];
+    state.stats = data.stats || {};
+    state.traffic = data.traffic || [];
+    state.agents = data.agents || [];
+    state.activeModels = data.active_models || [];
+
+    document.getElementById('liveDot').className = 'dot';
+    document.getElementById('liveText').textContent = 'Gateway live';
+    document.getElementById('liveMode').textContent = data.status.route_mode === 'manual' ? 'Manual' : 'Auto';
+    document.getElementById('liveAddr').textContent = data.status.listen;
+    document.getElementById('brandVer').textContent = (data.status.version || '0.1.0').replace('-dev','');
+    document.getElementById('navProvCount').textContent = state.providers.filter(p => p.enabled).length;
+    document.getElementById('navRouteCount').textContent = state.routes.length;
+    document.getElementById('navAgentCount').textContent = state.agents.filter(a => a.connected).length;
+
+    if (force || hash !== state.lastHash) {
+      state.lastHash = hash;
+      renderActiveView();
+    }
+  } catch (_) {
+    document.getElementById('liveDot').className = 'dot off';
+    document.getElementById('liveText').textContent = 'Offline';
+  } finally {
+    inflight = false;
+  }
+}
+
+function renderActiveView() {
+  switch (state.tab) {
+    case 'dashboard': renderDashboard(); break;
+    case 'providers': renderProviders(); break;
+    case 'routes': renderRoutes(); break;
+    case 'agents': renderAgents(); break;
+    case 'traffic': renderTraffic(); break;
+    case 'settings': renderSettings(); break;
+  }
+}
+
+function renderDashboard() {
+  const st = state.status, s = state.stats || {};
+  document.getElementById('kpiReqs').textContent = (s.requests || 0).toLocaleString();
+  document.getElementById('kpiActive').textContent = `${st?.active_requests || 0} active now`;
+  document.getElementById('kpiTok').textContent = fmtTok((s.input_tokens || 0) + (s.output_tokens || 0));
+  document.getElementById('kpiTokBreak').textContent = `${fmtTok(s.input_tokens)} input, ${fmtTok(s.output_tokens)} output`;
+  document.getElementById('kpiCost').textContent = '$' + (s.total_cost_usd || 0).toFixed(3);
+  const lim = st?.budget?.daily_limit_usd || 0;
+  document.getElementById('kpiBudget').textContent = lim > 0 ? `Cap $${lim} per day` : 'No daily cap';
+  const errRate = s.requests > 0 ? ((s.errors || 0) * 100 / s.requests) : 0;
+  document.getElementById('kpiTTFT').textContent = Math.round(s.avg_ttft_ms || 0) + ' ms';
+  document.getElementById('kpiErr').textContent = `${errRate.toFixed(1)}% error rate`;
+  document.getElementById('dashProxy').textContent = st?.proxy ? `Proxy: ${st.proxy}` : 'Direct connection';
+
+  const buckets = s.recent_buckets || new Array(24).fill(0);
+  const maxB = Math.max(1, ...buckets);
+  document.getElementById('sparkline').innerHTML = buckets.map(v =>
+    `<div class="bar-wrap" title="${v} requests"><div class="bar ${v > 0 ? 'has' : ''}" style="height:${v > 0 ? Math.max(12, Math.round((v / maxB) * 100)) : 4}%"></div></div>`
+  ).join('');
+
+  document.getElementById('dashProviders').innerHTML = state.providers.map(p => `
+    <tr>
+      <td><div style="font-weight:500">${esc(p.name || p.id)}</div><div class="mono muted">${esc(p.id)}</div></td>
+      <td>${statusHTML(p)}</td>
+      <td class="mono text-2" style="text-align:right">${p.last_ttft_ms ? p.last_ttft_ms + ' ms' : '—'}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="3" class="empty">No providers configured yet.</td></tr>';
+
+  document.getElementById('dashAgents').innerHTML = (s.by_agent || []).map(g => `
+    <tr>
+      <td style="font-weight:500">${esc(g.key)}</td>
+      <td class="num text-2">${g.requests}</td>
+      <td class="num text-2">${fmtTok(g.input_tokens + g.output_tokens)}</td>
+      <td class="num" style="text-align:right">$${g.cost_usd.toFixed(4)}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="4" class="empty">No agent traffic recorded yet.</td></tr>';
+}
+
+function renderRoutes() {
+  document.getElementById('routesTable').innerHTML = state.routes.map(rt => {
+    const chain = (rt.targets || []).map((t, idx) => {
+      const active = idx === (rt.active_target || 0);
+      const label = `${t.provider}${t.model ? '/' + t.model : ''}${t.weight > 0 ? ' · w' + t.weight : ''}`;
+      return `<button type="button" class="m-opt ${active ? 'on' : ''}" onclick="setRouteActive('${escJS(rt.name)}', ${idx})" title="Click to set as active primary">${active ? '★ ' : ''}${esc(label)}</button>`;
+    }).join('<span class="muted" style="margin:0 4px">→</span>');
+    return `
+      <tr>
+        <td class="mono" style="font-weight:600">${esc(rt.name)}</td>
+        <td>
+          <select class="input" style="padding:4px 28px 4px 8px;font-size:12px" onchange="setRouteStrategy('${escJS(rt.name)}', this.value)">
+            <option value="failover" ${rt.strategy === 'failover' ? 'selected' : ''}>failover</option>
+            <option value="round-robin" ${rt.strategy === 'round-robin' ? 'selected' : ''}>round-robin</option>
+            <option value="manual" ${rt.strategy === 'manual' ? 'selected' : ''}>manual</option>
+          </select>
+        </td>
+        <td><div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">${chain}</div></td>
+        <td style="text-align:right;white-space:nowrap">
+          <button class="btn btn-quiet btn-sm" onclick="openRouteModal('${escJS(rt.name)}')">Edit</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteRoute('${escJS(rt.name)}')">Delete</button>
+        </td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="4" class="empty">No explicit routes yet. Click "Add route" to chain multiple providers for failover or load balancing.</td></tr>';
+}
+
+function openRouteModal(name) {
+  const existing = name ? state.routes.find(r => r.name === name) : null;
+  document.getElementById('routeModalTitle').textContent = existing ? ('Edit route: ' + existing.name) : 'Add route';
+  document.getElementById('rfName').value = existing ? existing.name : '';
+  document.getElementById('rfName').disabled = !!existing;
+  document.getElementById('rfStrategy').value = existing ? (existing.strategy || 'failover') : 'failover';
+  state.routeTargets = existing && existing.targets?.length
+    ? existing.targets.map(t => ({ provider: t.provider || '', model: t.model || '', weight: t.weight || 0 }))
+    : [{ provider: state.providers[0]?.id || '', model: '', weight: 0 }];
+  renderRouteTargetRows();
+  document.getElementById('routeModal').classList.add('open');
+}
+
+function renderRouteTargetRows() {
+  const provOpts = state.providers.map(p => `<option value="${esc(p.id)}">${esc(p.id)}</option>`).join('');
+  document.getElementById('rfTargets').innerHTML = state.routeTargets.map((t, i) => `
+    <div style="display:grid;grid-template-columns:1.1fr 1.3fr 72px 28px;gap:8px;align-items:center">
+      <select class="input mono" onchange="state.routeTargets[${i}].provider=this.value">
+        ${provOpts || `<option value="${esc(t.provider)}">${esc(t.provider || 'no providers')}</option>`}
+      </select>
+      <input class="input mono" value="${esc(t.model)}" placeholder="Upstream model (optional)" oninput="state.routeTargets[${i}].model=this.value" />
+      <input class="input num" type="number" min="0" value="${t.weight || ''}" placeholder="Wt" title="Weight for round-robin" oninput="state.routeTargets[${i}].weight=parseInt(this.value,10)||0" />
+      <button type="button" class="alias-del" onclick="removeRouteTargetRow(${i})" title="Remove">×</button>
+    </div>
+  `).join('');
+  // Sync selected provider value for each select
+  document.querySelectorAll('#rfTargets select').forEach((sel, i) => {
+    if (state.routeTargets[i]?.provider) sel.value = state.routeTargets[i].provider;
+  });
+}
+
+function addRouteTargetRow() {
+  state.routeTargets.push({ provider: state.providers[0]?.id || '', model: '', weight: 0 });
+  renderRouteTargetRows();
+}
+
+function removeRouteTargetRow(idx) {
+  if (state.routeTargets.length <= 1) return;
+  state.routeTargets.splice(idx, 1);
+  renderRouteTargetRows();
+}
+
+async function saveRoute() {
+  const name = document.getElementById('rfName').value.trim();
+  const strategy = document.getElementById('rfStrategy').value;
+  const targets = state.routeTargets
+    .filter(t => t.provider && t.provider.trim())
+    .map(t => ({ provider: t.provider.trim(), model: (t.model || '').trim(), weight: t.weight || 0 }));
+  if (!name || targets.length === 0) { toast('Route name and at least one target are required', true); return; }
+  try {
+    await api('/api/routes/upsert', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, strategy, targets }) });
+    closeModal('routeModal');
+    toast('Saved route ' + name);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setRouteActive(name, idx) {
+  try {
+    await api('/api/routes/active', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, active_target: idx }) });
+    toast(`Pinned target #${idx + 1} for ${name}`);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setRouteStrategy(name, strategy) {
+  try {
+    await api('/api/routes/strategy', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name, strategy }) });
+    toast(`${name} → ${strategy}`);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteRoute(name) {
+  if (!confirm(`Delete route "${name}"?`)) return;
+  try {
+    await api('/api/routes/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name }) });
+    toast('Deleted route ' + name);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderProviders() {
+  document.getElementById('provTable').innerHTML = state.providers.map(p => `
+    <tr>
+      <td><label class="switch"><input type="checkbox" ${p.enabled ? 'checked' : ''} onchange="toggleProv('${escJS(p.id)}', this.checked)" /><span class="slider"></span></label></td>
+      <td>
+        <div style="font-weight:600">${esc(p.name || p.id)}</div>
+        <div class="mono muted">${esc(p.id)}  (P${p.priority})</div>
+      </td>
+      <td>
+        <div class="mono text-2" style="max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.base_url)}</div>
+        <div class="mono muted">${esc(p.api_key_masked)}${p.proxy ? ` · via ${esc(p.proxy)}` : ''}</div>
+      </td>
+      <td>
+        ${statusHTML(p)}
+        ${p.last_error ? `<div class="mono" style="font-size:11px;color:var(--red);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.last_error)}">${esc(p.last_error)}</div>` : ''}
+      </td>
+      <td class="mono text-2">${p.last_ttft_ms ? p.last_ttft_ms + ' ms' : '—'}</td>
+      <td class="num text-2">${p.total_requests}<span class="muted"> / ${p.total_errors}</span></td>
+      <td style="text-align:right;white-space:nowrap">
+        <button class="btn btn-quiet btn-sm" onclick="probeProvider('${escJS(p.id)}')">Probe</button>
+        <button class="btn btn-quiet btn-sm" onclick="editProvider('${escJS(p.id)}')">Edit</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteProvider('${escJS(p.id)}')">Delete</button>
+      </td>
+    </tr>
+  `).join('') || '<tr><td colspan="7" class="empty">No providers yet. Click "Add provider" to connect an API key or relay.</td></tr>';
+}
+
+function buildModelOptionsHTML(selectedVal, emptyLabel = '') {
+  const groups = new Map();
+  for (const m of state.activeModels) {
+    const label = m.provider_name || m.provider_id || 'Provider';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(m.id);
+  }
+  let html = emptyLabel ? `<option value="">${esc(emptyLabel)}</option>` : '';
+  for (const [grp, ids] of groups.entries()) {
+    html += `<optgroup label="${esc(grp)}">${ids.map(id =>
+      `<option value="${esc(id)}" ${id === selectedVal ? 'selected' : ''}>${esc(id)}</option>`
+    ).join('')}</optgroup>`;
+  }
+  return html;
+}
+
+function shortPath(p) {
+  return String(p || '').replace(/^\/Users\/[^/]+/, '~');
+}
+
+function agentIconSVG(id) {
+  if (id === 'codex') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+  }
+  if (id === 'pi') {
+    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14"/><path d="M9 7v10"/><path d="M15 7v8a2 2 0 0 0 2 2h1"/></svg>`;
+  }
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3z"/></svg>`;
+}
+
+function renderAgents() {
+  const listEl = document.getElementById('agentsList');
+  if (listEl && listEl.contains(document.activeElement)) return;
+  const activeCount = state.activeModels.length;
+  const activeIDs = new Set(state.activeModels.map(m => m.id));
+
+  listEl.innerHTML = state.agents.map(a => {
+    const badge = a.connected
+      ? '<span style="font-size:12px;font-weight:500;color:var(--green)"><span class="dot"></span>Synced</span>'
+      : '<span style="font-size:12px;font-weight:500;color:var(--ink-3)"><span class="dot idle"></span>Not synced</span>';
+
+    const sp = shortPath(a.config_path);
+    let subline = esc(sp);
+    if (!a.connected && a.current_model) {
+      subline = `Current: ${esc(a.current_model)}`;
+    } else if (a.id === 'pi' && a.connected) {
+      subline = `${a.model_count} synced · ${esc(sp)}`;
+    }
+
+    const curValid = a.connected && activeIDs.has(a.current_model) ? a.current_model : (state.activeModels[0]?.id || '');
+
+    let controlsHTML = '';
+    if (activeCount === 0) {
+      controlsHTML = `<div class="text-2" style="font-size:13px;padding-top:6px">Add an API key and select models in <a href="#" onclick="switchTab('providers');return false;" style="color:var(--ink);text-decoration:underline;font-weight:550">Providers</a> first.</div>`;
+    } else {
+      controlsHTML = `
+        <div>
+          <label style="display:block;font-size:12px;color:var(--ink-2);margin-bottom:5px">Default model</label>
+          <select id="agentModel-${a.id}" class="input mono">${buildModelOptionsHTML(curValid)}</select>
+        </div>`;
+      if (a.id === 'claude') {
+        const curFast = a.connected && activeIDs.has(a.fast_model) ? a.fast_model : '';
+        controlsHTML += `
+          <div>
+            <label style="display:block;font-size:12px;color:var(--ink-2);margin-bottom:5px">Fast model (optional)</label>
+            <select id="agentFast-${a.id}" class="input mono">${buildModelOptionsHTML(curFast, 'Same as default')}</select>
+          </div>`;
+      }
+      if (a.id === 'pi') {
+        controlsHTML += `
+          <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12.5px;padding-top:2px">
+            <span class="text-2">Only show reef models (${activeCount})</span>
+            <span class="switch"><input type="checkbox" id="agentClean-pi" checked /><span class="slider"></span></span>
+          </label>`;
+      }
+    }
+
+    return `
+      <div class="agent-row">
+        <div class="agent-id">
+          <div class="agent-icon">${agentIconSVG(a.id)}</div>
+          <div style="min-width:0">
+            <div class="agent-name">${esc(a.name)} ${badge}</div>
+            <div class="agent-path mono" title="${esc(a.config_path)}">${subline}</div>
+          </div>
+        </div>
+        <div class="agent-controls">${controlsHTML}</div>
+        <div class="agent-actions">
+          ${a.has_backup ? `<button class="btn btn-quiet btn-sm" onclick="restoreAgent('${a.id}')">Restore</button>` : ''}
+          <button class="btn btn-primary btn-sm" ${activeCount === 0 ? 'disabled style="opacity:.4;cursor:not-allowed"' : ''} onclick="syncAgent('${a.id}')">${a.connected ? 'Re-sync' : 'Sync'}</button>
+        </div>
+      </div>`;
+  }).join('') || '<div class="empty">No supported agents detected.</div>';
+}
+
+function renderTraffic() {
+  const q = (document.getElementById('trafficSearch').value || '').toLowerCase().trim();
+  const rows = state.traffic.filter(r => !q ||
+    (r.agent || '').toLowerCase().includes(q) ||
+    (r.requested_model || '').toLowerCase().includes(q) ||
+    (r.provider_id || '').toLowerCase().includes(q));
+  document.getElementById('trafficTable').innerHTML = rows.map(r => {
+    const t = new Date(r.timestamp).toLocaleTimeString();
+    const ok = r.status_code >= 200 && r.status_code < 400 && !r.error_msg;
+    return `
+      <tr style="cursor:pointer" onclick="openTrafficDrawer(${r.id})">
+        <td class="mono muted">${t}</td>
+        <td style="font-weight:500">${esc(r.agent)}</td>
+        <td class="mono">${esc(r.requested_model)}</td>
+        <td class="text-2">${esc(r.provider_id)}</td>
+        <td><span class="status-code ${ok ? 'sc-ok' : 'sc-err'}">${r.status_code || 'ERR'}</span></td>
+        <td class="mono text-2">${r.ttft_ms} ms</td>
+        <td class="mono text-2">${r.latency_ms} ms</td>
+        <td class="num">${fmtTok(r.input_tokens + r.output_tokens)}</td>
+        <td class="num" style="text-align:right">$${(r.cost_usd || 0).toFixed(4)}</td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="9" class="empty">No requests recorded yet.</td></tr>';
+}
+
+function openTrafficDrawer(id) {
+  const r = state.traffic.find(x => x.id === id);
+  if (!r) return;
+  document.getElementById('drawerTitle').textContent = `Request #${r.id}`;
+  document.getElementById('drawerBody').innerHTML = `
+    <div class="kv"><span class="muted">Agent</span><span>${esc(r.agent)}</span></div>
+    <div class="kv"><span class="muted">Protocol</span><span class="mono">${esc(r.protocol)} (stream=${r.stream})</span></div>
+    <div class="kv"><span class="muted">Model</span><span class="mono">${esc(r.requested_model)}</span></div>
+    <div class="kv"><span class="muted">Provider</span><span class="mono">${esc(r.provider_id)}</span></div>
+    <div class="kv"><span class="muted">Status</span><span class="mono">HTTP ${r.status_code} (retries: ${r.retries})</span></div>
+    <div class="kv"><span class="muted">Latency</span><span class="mono">TTFT ${r.ttft_ms} ms, total ${r.latency_ms} ms</span></div>
+    <div class="kv"><span class="muted">Tokens</span><span class="mono">${r.input_tokens} in / ${r.output_tokens} out</span></div>
+    <div class="kv"><span class="muted">Cache</span><span class="mono">${r.cache_read_tokens} read / ${r.cache_write_tokens} write</span></div>
+    <div class="kv"><span class="muted">Cost</span><span class="mono">$${(r.cost_usd || 0).toFixed(5)}</span></div>
+    <div class="kv"><span class="muted">Failover trace</span><span class="mono">${esc(r.failover_trace || 'Direct')}</span></div>
+    ${r.error_msg ? `<div style="margin-top:16px"><div class="muted" style="font-size:12px">Error</div><div class="pre mono" style="color:var(--red)">${esc(r.error_msg)}</div></div>` : ''}
+    ${r.request_preview ? `<div style="margin-top:16px"><div class="muted" style="font-size:12px">Request preview</div><div class="pre mono">${esc(r.request_preview)}</div></div>` : ''}
+    ${r.response_preview ? `<div style="margin-top:16px"><div class="muted" style="font-size:12px">Response preview</div><div class="pre mono">${esc(r.response_preview)}</div></div>` : ''}
+  `;
+  document.getElementById('trafficDrawer').classList.add('open');
+}
+
+function renderSettings() {
+  const st = state.status;
+  if (!st) return;
+  const view = document.getElementById('view-settings');
+  if (view && view.contains(document.activeElement)) return;
+  document.getElementById('setRouteMode').value = st.route_mode || 'auto';
+  document.getElementById('setProxy').value = st.proxy || '';
+  document.getElementById('setWarn').value = st.budget?.daily_warn_usd ?? 15;
+  document.getElementById('setLimit').value = st.budget?.daily_limit_usd ?? 0;
+  document.getElementById('setHardStop').checked = !!st.budget?.hard_stop;
+  document.getElementById('setLogPayloads').checked = !!st.log_payloads;
+  document.getElementById('setRetention').value = st.retention_days ?? 30;
+  document.getElementById('connectAddr').textContent = 'http://' + st.listen;
+}
+
+function setWindow(w, btn) {
+  state.window = w;
+  document.querySelectorAll('.seg button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  refreshAll(true);
+}
+
+async function toggleProv(id, enabled) {
+  await api('/api/providers/toggle', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id, enabled }) });
+  toast(`${id} ${enabled ? 'enabled' : 'disabled'}`);
+  refreshAll(true);
+}
+
+async function probeProvider(id) {
+  toast(id === '*' ? 'Probing enabled providers…' : `Probing ${id}…`);
+  try {
+    const res = await api('/api/providers/probe', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+    const ok = res.filter(x => !x.error).length;
+    toast(`Probed ${res.length}: ${ok} healthy`, ok < res.length);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function clearCooldown(id) {
+  await api('/api/providers/clear-cooldown', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+  toast('Cooldowns reset');
+  refreshAll(true);
+}
+
+function openAddProvider() {
+  state.isEdit = false;
+  state.activePreset = null;
+  state.fetchedModels = [];
+  state.selectedModels = [];
+  document.getElementById('provStep1').style.display = 'block';
+  document.getElementById('provStep2').style.display = 'none';
+  document.getElementById('presetGrid').innerHTML = PRESETS.map(p => `
+    <button type="button" class="preset-item" onclick="selectPreset('${p.id}')">
+      <div class="preset-title">${esc(p.name)}</div>
+      <div class="preset-desc">${esc(p.sub)}</div>
+    </button>
+  `).join('');
+  document.getElementById('provModal').classList.add('open');
+}
+
+function uniqueID(base) {
+  const existing = new Set(state.providers.map(p => p.id));
+  if (!existing.has(base)) return base;
+  for (let i = 2; i < 99; i++) {
+    if (!existing.has(base + '-' + i)) return base + '-' + i;
+  }
+  return base + '-' + Date.now();
+}
+
+function selectPreset(presetID) {
+  const p = PRESETS.find(x => x.id === presetID);
+  if (!p) return;
+  state.activePreset = p;
+  state.isEdit = false;
+  state.fetchedModels = [...(p.models || [])];
+  state.selectedModels = [...(p.models || [])];
+  state.modelAliases = {};
+
+  document.getElementById('provStep1').style.display = 'none';
+  document.getElementById('provStep2').style.display = 'block';
+  document.getElementById('backPresetBtn').style.display = 'inline-flex';
+  document.getElementById('provStep2Title').textContent = p.name;
+
+  document.getElementById('pfID').value = uniqueID(p.custom ? 'my-relay' : p.id);
+  document.getElementById('pfID').disabled = false;
+  document.getElementById('pfName').value = p.name;
+  document.getElementById('pfType').value = p.type;
+  document.getElementById('pfURL').value = p.url;
+  document.getElementById('pfProxy').value = '';
+  document.getElementById('pfPriority').value = state.providers.length + 1;
+  document.getElementById('pfKey').value = '';
+  document.getElementById('pfKey').type = 'password';
+  document.getElementById('pfKey').placeholder = p.local ? 'Optional (local server requires no key)' : 'Paste API key (sk-…)';
+  document.getElementById('envChipBtn').style.display = p.env ? 'inline-flex' : 'none';
+  document.getElementById('envChipBtn').textContent = p.env ? ('Use ${' + p.env + '}') : '';
+  document.getElementById('modelSearch').value = '';
+  document.getElementById('pfEnabled').checked = true;
+  document.getElementById('pfAdv').open = !!p.custom;
+  document.getElementById('testDraftResult').className = 'test-msg';
+
+  renderModelPicker();
+  setTimeout(() => (p.custom ? document.getElementById('pfURL') : document.getElementById('pfKey')).focus(), 40);
+}
+
+function showStep1() {
+  document.getElementById('provStep1').style.display = 'block';
+  document.getElementById('provStep2').style.display = 'none';
+}
+
+function editProvider(id) {
+  const p = state.providers.find(x => x.id === id);
+  if (!p) return;
+  state.isEdit = true;
+  state.activePreset = PRESETS.find(x => p.id.startsWith(x.id)) || null;
+  state.fetchedModels = [...(p.models || [])];
+  state.selectedModels = [...(p.models || [])];
+  state.modelAliases = { ...(p.model_aliases || {}) };
+
+  document.getElementById('provStep1').style.display = 'none';
+  document.getElementById('provStep2').style.display = 'block';
+  document.getElementById('backPresetBtn').style.display = 'none';
+  document.getElementById('provStep2Title').textContent = 'Edit ' + (p.name || p.id);
+
+  document.getElementById('pfID').value = p.id;
+  document.getElementById('pfID').disabled = true;
+  document.getElementById('pfName').value = p.name || p.id;
+  document.getElementById('pfType').value = p.type;
+  document.getElementById('pfURL').value = p.base_url || '';
+  document.getElementById('pfProxy').value = p.proxy || '';
+  document.getElementById('pfPriority').value = p.priority || 1;
+  document.getElementById('pfKey').value = '';
+  document.getElementById('pfKey').type = 'password';
+  document.getElementById('pfKey').placeholder = `Leave blank to keep (${p.api_key_masked})`;
+  document.getElementById('envChipBtn').style.display = state.activePreset?.env ? 'inline-flex' : 'none';
+  document.getElementById('envChipBtn').textContent = state.activePreset?.env ? ('Use ${' + state.activePreset.env + '}') : '';
+  document.getElementById('modelSearch').value = '';
+  document.getElementById('pfEnabled').checked = p.enabled;
+  document.getElementById('pfAdv').open = false;
+  document.getElementById('testDraftResult').className = 'test-msg';
+
+  renderModelPicker();
+  document.getElementById('provModal').classList.add('open');
+  setTimeout(() => document.getElementById('pfKey').focus(), 40);
+}
+
+function fillEnvVar() {
+  if (!state.activePreset?.env) return;
+  const el = document.getElementById('pfKey');
+  el.value = '${' + state.activePreset.env + '}';
+  el.type = 'text';
+}
+function toggleKeyVis() {
+  const el = document.getElementById('pfKey');
+  el.type = el.type === 'password' ? 'text' : 'password';
+}
+
+async function testDraftProvider() {
+  const btn = document.getElementById('testDraftBtn');
+  const bar = document.getElementById('testDraftResult');
+  btn.textContent = 'Testing…';
+  btn.disabled = true;
+  try {
+    const res = await api('/api/providers/test-draft', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: state.isEdit ? document.getElementById('pfID').value.trim() : '',
+        type: document.getElementById('pfType').value,
+        base_url: document.getElementById('pfURL').value.trim(),
+        api_key: document.getElementById('pfKey').value.trim(),
+        proxy: document.getElementById('pfProxy').value.trim(),
+      })
+    });
+    if (res.ok) {
+      const count = (res.models || []).length;
+      bar.className = 'test-msg ok';
+      bar.textContent = `Connected in ${res.ttft_ms} ms` + (count > 0 ? ` — ${count} models discovered` : '');
+      if (count > 0) {
+        state.fetchedModels = res.models;
+        renderModelPicker();
+        document.getElementById('modelSearch').focus();
+      }
+    } else {
+      bar.className = 'test-msg err';
+      bar.textContent = `Failed (${res.ttft_ms || 0} ms): ${res.error || 'connection error'}`;
+    }
+  } catch (e) {
+    bar.className = 'test-msg err';
+    bar.textContent = e.message;
+  } finally {
+    btn.textContent = 'Test & fetch';
+    btn.disabled = false;
+  }
+}
+
+let modelTimer = null;
+function debouncedModelRender() {
+  clearTimeout(modelTimer);
+  modelTimer = setTimeout(renderModelPicker, 60);
+}
+
+function getFilteredModels() {
+  const raw = (document.getElementById('modelSearch').value || '').trim();
+  const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+  const pool = Array.from(new Set([...state.fetchedModels, ...state.selectedModels]));
+  if (terms.length === 0) return pool;
+  return pool.filter(m => {
+    const low = m.toLowerCase();
+    return terms.every(t => low.includes(t));
+  });
+}
+
+function setModelAlias(upstream, val) {
+  const clean = val.trim();
+  if (clean) state.modelAliases[upstream] = clean;
+  else delete state.modelAliases[upstream];
+}
+
+function renderModelPicker() {
+  const selSet = new Set(state.selectedModels);
+  document.getElementById('selModelCount').textContent = `(${state.selectedModels.length} selected)`;
+  const selBar = document.getElementById('selectedModelsBar');
+  selBar.innerHTML = state.selectedModels.length === 0
+    ? '<span class="muted" style="font-size:12px;padding:2px 0">No models selected yet — pick below or type custom & press Enter</span>'
+    : state.selectedModels.map(m => {
+        const aliasVal = state.modelAliases[m] || '';
+        return `<div class="alias-row">
+          <span class="alias-up" title="${esc(m)}">${esc(m)}</span>
+          <span class="alias-arrow">as</span>
+          <input class="alias-input" value="${esc(aliasVal)}" placeholder="Alias (optional)" oninput="setModelAlias('${escJS(m)}', this.value)" />
+          <button type="button" class="alias-del" onclick="toggleModelChip('${escJS(m)}')" title="Remove">×</button>
+        </div>`;
+      }).join('');
+
+  const rawQuery = (document.getElementById('modelSearch').value || '').trim();
+  const filtered = getFilteredModels();
+  const totalPool = new Set([...state.fetchedModels, ...state.selectedModels]).size;
+
+  document.getElementById('addCustomModelBtn').style.display = rawQuery && !selSet.has(rawQuery) ? 'inline-flex' : 'none';
+  document.getElementById('selectFilteredBtn').style.display = (rawQuery && filtered.length > 0 && filtered.length <= 30) ? 'inline-flex' : 'none';
+
+  const maxRender = 60;
+  const shown = filtered.slice(0, maxRender);
+  const chipsEl = document.getElementById('fetchedModels');
+  chipsEl.innerHTML = shown.length === 0
+    ? (rawQuery
+        ? `<span class="muted" style="font-size:12px">No match for "${esc(rawQuery)}" — press Enter to add custom</span>`
+        : '<span class="muted" style="font-size:12px">Click "Test & fetch" to discover available models</span>')
+    : shown.map(m => {
+        const isSel = selSet.has(m);
+        return `<button type="button" class="m-opt ${isSel ? 'on' : ''}" onclick="toggleModelChip('${escJS(m)}')">${isSel ? '✓ ' : ''}${esc(m)}</button>`;
+      }).join('');
+
+  let hint = `${filtered.length} of ${totalPool} models`;
+  if (filtered.length > maxRender) hint += ` (showing ${maxRender}, type to filter)`;
+  document.getElementById('modelCountHint').textContent = hint;
+}
+
+function toggleModelChip(m) {
+  const idx = state.selectedModels.indexOf(m);
+  if (idx >= 0) state.selectedModels.splice(idx, 1);
+  else state.selectedModels.push(m);
+  renderModelPicker();
+}
+function clearSelectedModels() { state.selectedModels = []; renderModelPicker(); }
+function addCustomModelFromSearch() {
+  const val = (document.getElementById('modelSearch').value || '').trim();
+  if (!val) return;
+  for (const part of val.split(',')) {
+    const m = part.trim();
+    if (m && !state.selectedModels.includes(m)) state.selectedModels.push(m);
+  }
+  document.getElementById('modelSearch').value = '';
+  renderModelPicker();
+}
+function selectFilteredModels() {
+  for (const m of getFilteredModels()) {
+    if (!state.selectedModels.includes(m)) state.selectedModels.push(m);
+  }
+  renderModelPicker();
+}
+function handleModelSearchKey(e) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const filtered = getFilteredModels();
+    if (filtered.length === 1 && !state.selectedModels.includes(filtered[0])) {
+      state.selectedModels.push(filtered[0]);
+      document.getElementById('modelSearch').value = '';
+      renderModelPicker();
+    } else {
+      addCustomModelFromSearch();
+    }
+  }
+}
+
+async function saveProvider() {
+  const aliases = {};
+  for (const m of state.selectedModels) {
+    const a = (state.modelAliases[m] || '').trim();
+    if (a && a !== m) aliases[m] = a;
+  }
+  const pc = {
+    id: document.getElementById('pfID').value.trim(),
+    name: document.getElementById('pfName').value.trim(),
+    type: document.getElementById('pfType').value,
+    priority: parseInt(document.getElementById('pfPriority').value, 10) || 1,
+    base_url: document.getElementById('pfURL').value.trim(),
+    proxy: document.getElementById('pfProxy').value.trim(),
+    api_key: document.getElementById('pfKey').value.trim(),
+    models: [...state.selectedModels],
+    model_aliases: aliases,
+    enabled: document.getElementById('pfEnabled').checked,
+  };
+  if (!pc.id) { toast('Provider ID is required', true); return; }
+  try {
+    await api('/api/providers/upsert', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(pc) });
+    closeModal('provModal');
+    toast('Saved ' + (pc.name || pc.id));
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteProvider(id) {
+  if (!confirm(`Delete provider "${id}"? This cannot be undone.`)) return;
+  try {
+    await api('/api/providers/delete', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+    toast('Deleted ' + id);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function syncAgent(id) {
+  const el = document.getElementById('agentModel-' + id);
+  const fastEl = document.getElementById('agentFast-' + id);
+  const cleanEl = document.getElementById('agentClean-' + id);
+  const payload = {
+    id,
+    model: el ? el.value.trim() : '',
+    fast_model: fastEl ? fastEl.value.trim() : '',
+    clean: cleanEl ? cleanEl.checked : false,
+  };
+  try {
+    await api('/api/agents/sync', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    toast(`Synced ${id} (${payload.model})`);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function restoreAgent(id) {
+  try {
+    await api('/api/agents/restore', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id }) });
+    toast(`Restored ${id}`);
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function saveSettings() {
+  const patch = {
+    route_mode: document.getElementById('setRouteMode').value,
+    proxy: document.getElementById('setProxy').value.trim(),
+    daily_warn_usd: parseFloat(document.getElementById('setWarn').value) || 0,
+    daily_limit_usd: parseFloat(document.getElementById('setLimit').value) || 0,
+    hard_stop: document.getElementById('setHardStop').checked,
+    log_payloads: document.getElementById('setLogPayloads').checked,
+    retention_days: parseInt(document.getElementById('setRetention').value, 10) || 30,
+  };
+  try {
+    await api('/api/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(patch) });
+    toast('Settings saved');
+    refreshAll(true);
+  } catch (e) { toast(e.message, true); }
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    document.querySelectorAll('.modal-bg.open, .drawer-bg.open').forEach(el => el.classList.remove('open'));
+  }
+});
+function copyText(id) {
+  navigator.clipboard.writeText(document.getElementById(id).textContent);
+  toast('Copied');
+}
+
+let sseTimer = null;
+function connectSSE() {
+  const es = new EventSource('/api/events');
+  es.onmessage = (e) => {
+    try {
+      const evt = JSON.parse(e.data);
+      if (evt.type === 'request' && evt.request) {
+        state.traffic.unshift(evt.request);
+        if (state.traffic.length > 80) state.traffic.pop();
+        if (state.tab === 'traffic') renderTraffic();
+        clearTimeout(sseTimer);
+        sseTimer = setTimeout(() => refreshAll(true), 600);
+      } else if (evt.type === 'config') {
+        refreshAll(true);
+      }
+    } catch (_) {}
+  };
+  es.onerror = () => { es.close(); setTimeout(connectSSE, 3000); };
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(true); });
+refreshAll(true);
+connectSSE();
+setInterval(() => refreshAll(false), 6000);
+</script>
+</body>
+</html>

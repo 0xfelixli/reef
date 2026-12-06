@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -156,9 +157,17 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, pathSuffix string) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-api-key, anthropic-version, X-Reef-Agent")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Add("Vary", "Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if !allowedCORSOrigin(origin) {
+			writeProxyError(w, inProto, http.StatusForbidden, "cross-origin request blocked")
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-api-key, anthropic-version, anthropic-beta, X-Reef-Agent")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	}
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -170,9 +179,14 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 	cfg := g.ConfigSnapshot()
 
 	// Optional gateway auth check
-	if want := config.ResolveSecret(cfg.Server.AuthToken); want != "" {
-		got := extractAuthToken(r)
-		if got != want {
+	rawWant := strings.TrimSpace(cfg.Server.AuthToken)
+	if rawWant != "" {
+		want := config.ResolveSecret(rawWant)
+		if want == "" {
+			writeProxyError(w, inProto, http.StatusInternalServerError, "gateway auth_token is configured but could not be resolved")
+			return
+		}
+		if extractAuthToken(r) != want {
 			writeProxyError(w, inProto, http.StatusUnauthorized, "invalid gateway auth token")
 			return
 		}
@@ -187,9 +201,14 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 		}
 	}
 
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	const maxRequestBytes = 32 << 20
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
 		writeProxyError(w, inProto, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	if len(rawBody) > maxRequestBytes {
+		writeProxyError(w, inProto, http.StatusRequestEntityTooLarge, "request body is too large")
 		return
 	}
 
@@ -202,8 +221,19 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 
 	cands := g.router.Resolve(agent, requestedModel)
 	if len(cands) == 0 {
-		writeProxyError(w, inProto, http.StatusServiceUnavailable,
-			fmt.Sprintf("no enabled provider/route found for model %q", requestedModel))
+		msg := fmt.Sprintf("no enabled provider/route found for model %q", requestedModel)
+		if avail := g.router.ListModels(); len(avail) > 0 {
+			shown := avail
+			extra := ""
+			if len(shown) > 10 {
+				shown = shown[:10]
+				extra = fmt.Sprintf(" (+%d more)", len(avail)-10)
+			}
+			msg += fmt.Sprintf("; available models: %s%s (run `reef models` or `reef sync all`)", strings.Join(shown, ", "), extra)
+		} else {
+			msg += "; no active models configured (run `reef doctor`)"
+		}
+		writeProxyError(w, inProto, http.StatusServiceUnavailable, msg)
 		return
 	}
 
@@ -226,10 +256,23 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 
 		// Try up to N keys on the same provider if it has a multi-key pool
 		maxKeyTries := max(1, len(cand.Provider.EffectiveAPIKeys()))
-		for keyTry := 0; keyTry < maxKeyTries; keyTry++ {
-			apiKey, _ := g.pool.PickAPIKey(cand.Provider.ID)
-			upReq, translateMode, err := buildUpstreamRequest(r.Context(), r.Header, cand, apiKey, inProto, pathSuffix, r.URL.RawQuery, rawBody, isStream)
+		attemptTimeout := g.attemptTimeout(cand.Provider)
+		for keyTry := range maxKeyTries {
+			apiKey, keyCount := g.pool.PickAPIKey(cand.Provider.ID)
+			if keyCount > 0 && apiKey == "" {
+				trace = append(trace, cand.Provider.ID+":all_keys_cooling")
+				lastErr = "all API keys are in cooldown"
+				lastStatus = http.StatusTooManyRequests
+				g.pool.MarkFailure(cand.Provider.ID, http.StatusTooManyRequests, lastErr)
+				break
+			}
+			attemptCtx, cancel := context.WithCancel(r.Context())
+			if !isStream {
+				attemptCtx, cancel = context.WithTimeout(r.Context(), attemptTimeout)
+			}
+			upReq, translateMode, err := buildUpstreamRequest(attemptCtx, r.Header, cand, apiKey, inProto, pathSuffix, r.URL.RawQuery, rawBody, isStream)
 			if err != nil {
+				cancel()
 				trace = append(trace, fmt.Sprintf("%s:build_err(%v)", cand.Provider.ID, err))
 				lastErr = err.Error()
 				break
@@ -238,8 +281,9 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 
 			attemptStart := time.Now()
 			resp, err := g.pool.HTTPClient(cand.Provider.ID).Do(upReq)
-			ttftMs := time.Since(attemptStart).Milliseconds()
+			headerMs := time.Since(attemptStart).Milliseconds()
 			if err != nil {
+				cancel()
 				// Never penalize a healthy provider when the client cancelled the request (e.g. Ctrl+C).
 				if errors.Is(err, context.Canceled) || r.Context().Err() == context.Canceled {
 					return
@@ -252,12 +296,29 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 			}
 
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				g.pool.MarkSuccess(cand.Provider.ID, ttftMs)
-				usage, respPreview, streamErr := writeUpstreamResponse(w, resp, inProto, translateMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
+				resp.Body = newIdleTimeoutBody(resp.Body, attemptTimeout, isStream, cancel)
+				fw := &firstByteWriter{ResponseWriter: w, started: attemptStart}
+				usage, respPreview, streamErr := writeUpstreamResponse(fw, resp, inProto, translateMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
 				_ = resp.Body.Close()
+				cancel()
+
+				firstByteMs := headerMs
+				if isStream {
+					if v := fw.firstMs(); v > 0 {
+						firstByteMs = v
+					}
+				}
+				if streamErr != nil && r.Context().Err() == nil {
+					g.pool.MarkFailure(cand.Provider.ID, http.StatusBadGateway, streamErr.Error())
+					if !fw.wrote {
+						writeProxyError(w, inProto, http.StatusBadGateway, streamErr.Error())
+					}
+				} else {
+					g.pool.MarkSuccess(cand.Provider.ID, firstByteMs)
+				}
 
 				rec := g.newRequestRecord(reqStart, agent, inProto, requestedModel, cand,
-					resp.StatusCode, isStream, ttftMs, attempt+keyTry, trace, usage, streamErr,
+					resp.StatusCode, isStream, firstByteMs, attempt+keyTry, trace, usage, streamErr,
 					rawBody, respPreview, cfg.Defaults.LogPayloads)
 				g.recordAndPublish(rec)
 				return
@@ -269,17 +330,33 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 				(resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 				_ = resp.Body.Close()
-				if fbReq, fbMode, fbErr := buildResponsesFallbackRequest(r.Context(), cand, apiKey, rawBody, isStream); fbErr == nil {
+				if fbReq, fbMode, fbErr := buildResponsesFallbackRequest(attemptCtx, cand, apiKey, rawBody, isStream); fbErr == nil {
 					fbStart := time.Now()
 					fbResp, fbDoErr := g.pool.HTTPClient(cand.Provider.ID).Do(fbReq)
 					if fbDoErr == nil {
-						fbTTFT := time.Since(fbStart).Milliseconds()
+						fbHeaderMs := time.Since(fbStart).Milliseconds()
 						if fbResp.StatusCode >= 200 && fbResp.StatusCode < 300 {
-							g.pool.MarkSuccess(cand.Provider.ID, fbTTFT)
-							usage, respPreview, streamErr := writeUpstreamResponse(w, fbResp, inProto, fbMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
+							fbResp.Body = newIdleTimeoutBody(fbResp.Body, attemptTimeout, isStream, cancel)
+							fw := &firstByteWriter{ResponseWriter: w, started: fbStart}
+							usage, respPreview, streamErr := writeUpstreamResponse(fw, fbResp, inProto, fbMode, requestedModel, isStream, cfg.Defaults.LogPayloads)
 							_ = fbResp.Body.Close()
+							cancel()
+							firstByteMs := fbHeaderMs
+							if isStream {
+								if v := fw.firstMs(); v > 0 {
+									firstByteMs = v
+								}
+							}
+							if streamErr != nil && r.Context().Err() == nil {
+								g.pool.MarkFailure(cand.Provider.ID, http.StatusBadGateway, streamErr.Error())
+								if !fw.wrote {
+									writeProxyError(w, inProto, http.StatusBadGateway, streamErr.Error())
+								}
+							} else {
+								g.pool.MarkSuccess(cand.Provider.ID, firstByteMs)
+							}
 							rec := g.newRequestRecord(reqStart, agent, inProto, requestedModel, cand,
-								fbResp.StatusCode, isStream, fbTTFT, attempt+keyTry,
+								fbResp.StatusCode, isStream, firstByteMs, attempt+keyTry,
 								append(trace, cand.Provider.ID+":responses->chat"), usage, streamErr,
 								rawBody, respPreview, cfg.Defaults.LogPayloads)
 							g.recordAndPublish(rec)
@@ -294,6 +371,7 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 			// Non-2xx upstream response
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			_ = resp.Body.Close()
+			cancel()
 			lastStatus = resp.StatusCode
 			lastBody = errBody
 			lastContentType = resp.Header.Get("Content-Type")
@@ -307,16 +385,11 @@ func (g *Gateway) handleProxy(w http.ResponseWriter, r *http.Request, inProto, p
 
 			g.pool.MarkFailure(cand.Provider.ID, resp.StatusCode, lastErr)
 			trace = append(trace, fmt.Sprintf("%s:HTTP_%d", cand.Provider.ID, resp.StatusCode))
-
-			// Retry on 429, 402, 5xx, 401, 403; stop immediately on 400/404/422 client errors
-			if !isRetryableStatus(resp.StatusCode) {
-				goto allFailed
-			}
+			// Always try the next candidate, including for 400/404/422: a different
+			// provider may support a model, parameter, or endpoint that this one does not.
 			break
 		}
 	}
-
-allFailed:
 
 	// All candidates failed
 	statusOut := lastStatus
@@ -427,6 +500,17 @@ func anthropicURL(baseURL, path string) string {
 		return b + strings.TrimPrefix(path, "/v1")
 	}
 	return b + path
+}
+
+func (g *Gateway) attemptTimeout(pc config.ProviderConfig) time.Duration {
+	sec := g.ConfigSnapshot().Server.RequestTimeoutSec
+	if pc.TimeoutSec > 0 {
+		sec = pc.TimeoutSec
+	}
+	if sec <= 0 {
+		sec = 180
+	}
+	return time.Duration(sec) * time.Second
 }
 
 func calcProviderCost(resolvedModel, requestedModel string, multiplier float64, u protocol.Usage) float64 {
@@ -613,6 +697,97 @@ func buildResponsesFallbackRequest(ctx context.Context, cand router.Candidate, a
 	return req, translateResponsesToChat, nil
 }
 
+// firstByteWriter records when the first response body byte reaches the client,
+// which is the actual TTFT instead of upstream header latency.
+type firstByteWriter struct {
+	http.ResponseWriter
+	started time.Time
+	once    sync.Once
+	first   time.Duration
+	wrote   bool
+}
+
+func (w *firstByteWriter) WriteHeader(code int) {
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *firstByteWriter) Write(p []byte) (int, error) {
+	w.wrote = true
+	if len(p) > 0 {
+		w.once.Do(func() { w.first = time.Since(w.started) })
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *firstByteWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *firstByteWriter) firstMs() int64 {
+	if w.first <= 0 {
+		return 0
+	}
+	return w.first.Milliseconds()
+}
+
+// idleTimeoutBody cancels a streaming attempt when the upstream sends no bytes
+// for the configured timeout. Non-streaming attempts rely on context deadlines.
+type idleTimeoutBody struct {
+	body    io.ReadCloser
+	timeout time.Duration
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	timer   *time.Timer
+	closed  bool
+}
+
+func newIdleTimeoutBody(body io.ReadCloser, timeout time.Duration, stream bool, cancel context.CancelFunc) io.ReadCloser {
+	if !stream || timeout <= 0 {
+		return body
+	}
+	b := &idleTimeoutBody{body: body, timeout: timeout, cancel: cancel}
+	b.timer = time.AfterFunc(timeout, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if !b.closed {
+			b.cancel()
+		}
+	})
+	return b
+}
+
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if n > 0 {
+		b.mu.Lock()
+		if !b.closed && b.timer != nil {
+			b.timer.Reset(b.timeout)
+		}
+		b.mu.Unlock()
+	}
+	if err != nil {
+		b.stopTimer()
+	}
+	return n, err
+}
+
+func (b *idleTimeoutBody) Close() error {
+	b.stopTimer()
+	return b.body.Close()
+}
+
+func (b *idleTimeoutBody) stopTimer() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+}
+
 func writeUpstreamResponse(
 	w http.ResponseWriter,
 	resp *http.Response,
@@ -654,9 +829,13 @@ func writeUpstreamResponse(
 			scanner := bufio.NewScanner(resp.Body)
 			scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 			var previewBuf strings.Builder
+			sawFinish := false
 			for scanner.Scan() {
 				line := scanner.Text()
 				protocol.ParseSSEUsageLine(line, &usage)
+				if inProto == "openai" {
+					line = normalizeOpenAISSELine(line, &sawFinish)
+				}
 				if capturePreview && previewBuf.Len() < 512 {
 					previewBuf.WriteString(line)
 					previewBuf.WriteByte('\n')
@@ -673,9 +852,13 @@ func writeUpstreamResponse(
 	}
 
 	// Non-streaming
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	const maxResponseBytes = 32 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return usage, "", err
+	}
+	if len(body) > maxResponseBytes {
+		return usage, "", fmt.Errorf("upstream response exceeds %d bytes", maxResponseBytes)
 	}
 
 	switch translateMode {
@@ -796,6 +979,22 @@ func extractAuthToken(r *http.Request) string {
 	return r.URL.Query().Get("key")
 }
 
+// allowedCORSOrigin permits loopback web UIs (including arbitrary local ports)
+// while rejecting arbitrary internet origins. CORS does not protect loopback
+// callers, so the gateway token remains the primary control.
+func allowedCORSOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.Trim(u.Hostname(), "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func detectAgent(r *http.Request) string {
 	if h := strings.TrimSpace(r.Header.Get("X-Reef-Agent")); h != "" {
 		return strings.ToLower(h)
@@ -838,10 +1037,6 @@ func detectAgent(r *http.Request) string {
 	}
 }
 
-func isRetryableStatus(code int) bool {
-	return code == 429 || code == 402 || code == 401 || code == 403 || code >= 500
-}
-
 func writeProxyError(w http.ResponseWriter, proto string, status int, msg string) {
 	if proto == "anthropic" {
 		writeJSON(w, status, map[string]any{
@@ -873,6 +1068,58 @@ func truncatePreview(s string, max int) string {
 		return s
 	}
 	return s[:max] + "…"
+}
+
+// normalizeOpenAISSELine fixes a common OpenAI-compat upstream quirk where the
+// trailing usage chunk sent after finish_reason still includes a dummy
+// choices[0] entry with an empty delta and missing/null finish_reason instead
+// of choices: []. Strict clients reject that as an inconsistent finish reason.
+func normalizeOpenAISSELine(line string, sawFinish *bool) string {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "data:") {
+		return line
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if payload == "" || payload == "[DONE]" || !strings.HasPrefix(payload, "{") {
+		return line
+	}
+	if !strings.Contains(payload, "finish_reason") && (!*sawFinish || !strings.Contains(payload, `"usage"`)) {
+		return line
+	}
+	var chunk map[string]any
+	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		return line
+	}
+	choices, _ := chunk["choices"].([]any)
+	if len(choices) == 0 {
+		return line
+	}
+	for _, raw := range choices {
+		if c, ok := raw.(map[string]any); ok {
+			if fr, _ := c["finish_reason"].(string); fr != "" {
+				*sawFinish = true
+			}
+		}
+	}
+	if !*sawFinish || chunk["usage"] == nil || len(choices) != 1 {
+		return line
+	}
+	c0, ok := choices[0].(map[string]any)
+	if !ok {
+		return line
+	}
+	if fr, _ := c0["finish_reason"].(string); fr != "" {
+		return line
+	}
+	if delta, ok := c0["delta"].(map[string]any); ok && len(delta) > 0 {
+		return line
+	}
+	chunk["choices"] = []any{}
+	b, err := json.Marshal(chunk)
+	if err != nil {
+		return line
+	}
+	return "data: " + string(b)
 }
 
 type pipeResponseWriter struct {

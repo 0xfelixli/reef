@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestNormalizeCanonicalizesRoutingInputs(t *testing.T) {
 	cfg := &Config{
@@ -51,5 +55,55 @@ func TestCloneDoesNotShareMutableState(t *testing.T) {
 	if cfg.Providers[0].Models[0] != "m1" || cfg.Providers[0].Headers["x"] != "1" ||
 		cfg.Routes["r"].Targets[0].Provider != "p1" || cfg.AgentOverrides["pi"]["m1"] != "mapped" {
 		t.Fatal("clone shares mutable state with original config")
+	}
+}
+
+func TestSplitAPIKeysHandlesListsAndEnv(t *testing.T) {
+	t.Setenv("REEF_TEST_KEY_A", "sk-a")
+	t.Setenv("REEF_TEST_KEY_B", "sk-b")
+	got := SplitAPIKeys("${REEF_TEST_KEY_A}\n# comment\nsk-c, ${REEF_TEST_KEY_B}\nsk-a")
+	want := []string{"sk-a", "sk-c", "sk-b"}
+	if len(got) != len(want) {
+		t.Fatalf("SplitAPIKeys() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SplitAPIKeys()[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestEffectiveAPIKeysDedupesAcrossFields(t *testing.T) {
+	p := ProviderConfig{APIKey: "sk-a,sk-b", APIKeys: []string{"sk-b", "sk-c"}}
+	got := p.EffectiveAPIKeys()
+	if len(got) != 3 || got[0] != "sk-a" || got[1] != "sk-b" || got[2] != "sk-c" {
+		t.Fatalf("EffectiveAPIKeys() = %v, want [sk-a sk-b sk-c]", got)
+	}
+}
+
+func TestEnsureAccessTokensDoesNotEnableGatewayAuthOnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{}
+	if _, err := EnsureAccessTokens(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.AdminToken == "" {
+		t.Fatal("admin token was not generated")
+	}
+	if cfg.Server.AuthToken != "" {
+		t.Fatalf("gateway token unexpectedly generated for existing config: %q", cfg.Server.AuthToken)
+	}
+
+	fresh := &Config{}
+	freshPath := filepath.Join(dir, "fresh.yaml")
+	if _, err := EnsureAccessTokens(fresh, freshPath); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Server.AuthToken == "" || fresh.Server.AdminToken == "" {
+		t.Fatalf("fresh config tokens = %q / %q, want both set", fresh.Server.AuthToken, fresh.Server.AdminToken)
 	}
 }

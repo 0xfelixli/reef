@@ -289,11 +289,23 @@ func (r *Router) ListRoutes() []RouteInfo {
 }
 
 type ModelEntry struct {
-	ID            string `json:"id"`
-	UpstreamModel string `json:"upstream_model,omitempty"`
-	ProviderID    string `json:"provider_id"`
-	ProviderName  string `json:"provider_name"`
-	ProviderType  string `json:"provider_type"`
+	ID            string   `json:"id"`
+	UpstreamModel string   `json:"upstream_model,omitempty"`
+	ProviderID    string   `json:"provider_id"`
+	ProviderName  string   `json:"provider_name"`
+	ProviderType  string   `json:"provider_type"`
+	IsAlias       bool     `json:"is_alias,omitempty"`
+	IsRoute       bool     `json:"is_route,omitempty"`
+	Providers     []string `json:"providers,omitempty"`
+}
+
+func appendUniqueString(slice []string, v string) []string {
+	for _, s := range slice {
+		if s == v {
+			return slice
+		}
+	}
+	return append(slice, v)
 }
 
 func providerHasCreds(p config.ProviderConfig) bool {
@@ -316,7 +328,7 @@ func (r *Router) ListActiveModels() []ModelEntry {
 		provMap[p.ID] = p
 	}
 
-	seen := make(map[string]struct{})
+	byID := make(map[string]int)
 	var out []ModelEntry
 
 	// 1. Enabled + credentialed providers' explicitly configured models
@@ -329,24 +341,31 @@ func (r *Router) ListActiveModels() []ModelEntry {
 			if m == "" {
 				continue
 			}
-			exposed := m
+			// Every provider model is exposed consistently as providerID/<name>,
+			// where <name> is the explicit alias if configured, otherwise the upstream model.
+			// Explicit routes remain prefix-less for cross-provider failover.
+			displayName := m
+			isAlias := false
 			if alias := strings.TrimSpace(p.ModelAliases[m]); alias != "" {
-				exposed = alias
+				displayName = alias
+				isAlias = true
 			}
-			entryID := exposed
-			if _, ok := seen[entryID]; ok {
-				// Another provider already exposed the same model name:
-				// expose a provider-qualified ID (providerID/model) so every provider remains selectable.
-				entryID = p.ID + "/" + exposed
+			entryID := p.ID + "/" + displayName
+			if _, isRoute := r.cfg.Routes[entryID]; isRoute {
+				continue // routes take precedence in Resolve
 			}
-			if _, ok := seen[entryID]; !ok {
-				seen[entryID] = struct{}{}
+			if idx, ok := byID[entryID]; ok {
+				out[idx].Providers = appendUniqueString(out[idx].Providers, p.ID)
+			} else {
+				byID[entryID] = len(out)
 				out = append(out, ModelEntry{
 					ID:            entryID,
 					UpstreamModel: m,
 					ProviderID:    p.ID,
 					ProviderName:  p.Name,
 					ProviderType:  p.Type,
+					IsAlias:       isAlias,
+					Providers:     []string{p.ID},
 				})
 			}
 		}
@@ -354,20 +373,30 @@ func (r *Router) ListActiveModels() []ModelEntry {
 
 	// 2. Explicit routes that have at least one enabled + credentialed target
 	for name, rc := range r.cfg.Routes {
-		if _, ok := seen[name]; ok {
+		if _, ok := byID[name]; ok {
 			continue
 		}
+		var first *config.ProviderConfig
+		var provs []string
 		for _, t := range rc.Targets {
 			if p, ok := provMap[t.Provider]; ok && providerHasCreds(p) {
-				seen[name] = struct{}{}
-				out = append(out, ModelEntry{
-					ID:           name,
-					ProviderID:   p.ID,
-					ProviderName: p.Name,
-					ProviderType: p.Type,
-				})
-				break
+				if first == nil {
+					cp := p
+					first = &cp
+				}
+				provs = appendUniqueString(provs, p.ID)
 			}
+		}
+		if first != nil {
+			byID[name] = len(out)
+			out = append(out, ModelEntry{
+				ID:           name,
+				ProviderID:   first.ID,
+				ProviderName: first.Name,
+				ProviderType: first.Type,
+				IsRoute:      true,
+				Providers:    provs,
+			})
 		}
 	}
 

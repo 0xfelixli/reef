@@ -39,6 +39,9 @@ func TestModelAliasExposureAndResolution(t *testing.T) {
 	if len(active) != 2 {
 		t.Fatalf("expected 2 active models (excluding empty-key provider), got %d: %+v", len(active), active)
 	}
+	if active[0].ID != "my-relay/claude-sonnet" || active[1].ID != "my-relay/deepseek-flash" {
+		t.Fatalf("expected provider-qualified alias IDs, got %+v", active)
+	}
 
 	cands := rt.Resolve("pi", "deepseek-flash")
 	if len(cands) == 0 {
@@ -46,6 +49,11 @@ func TestModelAliasExposureAndResolution(t *testing.T) {
 	}
 	if cands[0].UpstreamModel != "upstream-deepseek-v3-2025" {
 		t.Fatalf("expected upstream upstream-deepseek-v3-2025, got %s", cands[0].UpstreamModel)
+	}
+
+	directCands := rt.Resolve("pi", "my-relay/deepseek-flash")
+	if len(directCands) != 1 || directCands[0].Provider.ID != "my-relay" || directCands[0].UpstreamModel != "upstream-deepseek-v3-2025" {
+		t.Fatalf("expected direct candidate for my-relay/deepseek-flash, got %+v", directCands)
 	}
 
 	// Uncredentialed provider should not be returned by Resolve
@@ -101,8 +109,46 @@ func TestDuplicateModelAcrossProvidersExposedSeparately(t *testing.T) {
 	if len(active) != 2 {
 		t.Fatalf("expected both providers' models to be exposed, got %d: %+v", len(active), active)
 	}
+	if active[0].ID != "relay-a/claude-sonnet-4-6" || active[1].ID != "relay-b/claude-sonnet-4-6" {
+		t.Fatalf("expected symmetric provider-qualified IDs, got %+v", active)
+	}
 	cands := rt.Resolve("codex", "relay-b/claude-sonnet-4-6")
 	if len(cands) != 1 || cands[0].Provider.ID != "relay-b" || cands[0].UpstreamModel != "claude-sonnet-4-6" {
 		t.Fatalf("expected direct route to relay-b, got %+v", cands)
+	}
+}
+
+func TestSharedAliasExposedOnceAndResolvesToAllProviders(t *testing.T) {
+	cfg := &config.Config{
+		Providers: []config.ProviderConfig{
+			{
+				ID: "relay-a", Type: "openai-compat", APIKey: "k1", Enabled: true, Priority: 1,
+				Models:       []string{"Axxx"},
+				ModelAliases: map[string]string{"Axxx": "Axx"},
+			},
+			{
+				ID: "relay-b", Type: "openai-compat", APIKey: "k2", Enabled: true, Priority: 2,
+				Models:       []string{"Axxx"},
+				ModelAliases: map[string]string{"Axxx": "Axx"},
+			},
+		},
+	}
+	cfg.Normalize()
+	rt := New(cfg, nil)
+
+	active := rt.ListActiveModels()
+	if len(active) != 2 || active[0].ID != "relay-a/Axx" || active[1].ID != "relay-b/Axx" {
+		t.Fatalf("expected separate provider-qualified alias entries, got %+v", active)
+	}
+	if !active[0].IsAlias || !active[1].IsAlias {
+		t.Fatalf("expected IsAlias=true on both entries, got %+v", active)
+	}
+	cands := rt.Resolve("codex", "Axx")
+	if len(cands) != 2 {
+		t.Fatalf("expected Axx to resolve to both providers, got %+v", cands)
+	}
+	cands = rt.Resolve("codex", "relay-b/Axx")
+	if len(cands) != 1 || cands[0].Provider.ID != "relay-b" || cands[0].UpstreamModel != "Axxx" {
+		t.Fatalf("expected relay-b/Axx to pin relay-b with upstream Axxx, got %+v", cands)
 	}
 }

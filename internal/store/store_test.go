@@ -68,3 +68,35 @@ func TestStoreRecordAndStats(t *testing.T) {
 		t.Fatalf("expected positive estimated cost, got %f", sum.TotalCostUSD)
 	}
 }
+
+func TestListRecentSinceFiltersByTimestamp(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	for _, rec := range []*RequestRecord{
+		{Timestamp: old, Agent: "codex", RequestedModel: "m-old", ProviderID: "p", StatusCode: 200},
+		{Timestamp: now, Agent: "codex", RequestedModel: "m-new", ProviderID: "p", StatusCode: 200},
+	} {
+		if err := st.RecordRequest(ctx, rec); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+
+	all, err := st.ListRecent(ctx, ListFilter{Limit: 10})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 records, got %d (err=%v)", len(all), err)
+	}
+	recent, err := st.ListRecent(ctx, ListFilter{Since: now.Add(-24 * time.Hour), Limit: 10})
+	if err != nil {
+		t.Fatalf("list since: %v", err)
+	}
+	if len(recent) != 1 || recent[0].RequestedModel != "m-new" {
+		t.Fatalf("expected only m-new, got %+v", recent)
+	}
+}

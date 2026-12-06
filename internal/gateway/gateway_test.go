@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -241,5 +242,128 @@ func TestMultiKeyRotationAndPriceMultiplier(t *testing.T) {
 	// gpt-4.1 input is $2.00 / 1M; with 0.5x multiplier should be $1.00
 	if recs[0].CostUSD < 0.99 || recs[0].CostUSD > 1.01 {
 		t.Fatalf("expected multiplied cost ~$1.00, got %f", recs[0].CostUSD)
+	}
+}
+
+func TestNormalizeOpenAITrailingUsageChunk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{}\"}}]}}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{
+		Providers: []config.ProviderConfig{
+			{
+				ID:       "redtm",
+				Type:     "openai-compat",
+				BaseURL:  srv.URL + "/v1",
+				APIKey:   "sk-test",
+				Priority: 1,
+				Enabled:  true,
+				Models:   []string{"deepseek-v4.1"},
+			},
+		},
+	}
+	cfg.Normalize()
+	gw := New(cfg, "", nil)
+	ts := httptest.NewServer(gw.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"redtm/deepseek-v4.1","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	body := string(bodyBytes)
+
+	if !strings.Contains(body, `"finish_reason":"tool_calls"`) {
+		t.Fatalf("expected finish_reason chunk preserved, got:\n%s", body)
+	}
+	if !strings.Contains(body, `"choices":[]`) {
+		t.Fatalf("expected trailing usage chunk to have choices:[], got:\n%s", body)
+	}
+	if strings.Contains(body, `"choices":[{"index":0,"delta":{}}]`) {
+		t.Fatalf("expected dummy choices[0] removed from trailing usage chunk, got:\n%s", body)
+	}
+}
+
+func TestFailoverOnNonRetryable4xx(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
+	}))
+	defer primary.Close()
+	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":"backup"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}`))
+	}))
+	defer backup.Close()
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	cfg := &config.Config{
+		Providers: []config.ProviderConfig{
+			{ID: "primary", Type: "openai-compat", BaseURL: primary.URL, APIKey: "k1", Priority: 1, Enabled: true},
+			{ID: "backup", Type: "openai-compat", BaseURL: backup.URL, APIKey: "k2", Priority: 2, Enabled: true},
+		},
+		Routes: map[string]config.RouteConfig{
+			"gpt-test": {Strategy: "failover", Targets: []config.RouteTarget{
+				{Provider: "primary", Model: "gpt-test"},
+				{Provider: "backup", Model: "gpt-test"},
+			}},
+		},
+	}
+	cfg.Normalize()
+	gw := New(cfg, "", st)
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 after 404 failover, got %d: %s", resp.StatusCode, b)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if choices, _ := out["choices"].([]any); len(choices) == 0 {
+		t.Fatalf("expected backup response, got %v", out)
+	}
+}
+
+func TestUnresolvedGatewayTokenFailsClosed(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	cfg := &config.Config{Server: config.ServerConfig{AuthToken: "${REEF_TEST_MISSING_TOKEN}"}}
+	cfg.Normalize()
+	gw := New(cfg, "", st)
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{"model":"x","messages":[]}`))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 when configured token cannot resolve", resp.StatusCode)
 	}
 }

@@ -41,6 +41,7 @@ type ListFilter struct {
 	ProviderID string
 	Model      string
 	OnlyErrors bool
+	Since      time.Time
 	Limit      int
 }
 
@@ -204,6 +205,10 @@ func (s *Store) ListRecent(ctx context.Context, f ListFilter) ([]RequestRecord, 
 	}
 	if f.OnlyErrors {
 		where = append(where, "(status_code >= 400 OR status_code = 0 OR error_msg != '')")
+	}
+	if !f.Since.IsZero() {
+		where = append(where, "ts_ms >= ?")
+		args = append(args, f.Since.UnixMilli())
 	}
 
 	q := `SELECT id, ts_ms, agent, protocol, requested_model, resolved_model, provider_id,

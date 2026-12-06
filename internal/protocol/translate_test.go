@@ -205,3 +205,28 @@ func TestAnthropicImageAndReasoningTranslation(t *testing.T) {
 		t.Fatalf("expected thinking block in Anthropic response, got: %s", string(antBytes))
 	}
 }
+
+func TestResponsesImageAndEffortFallbackTranslation(t *testing.T) {
+	in := `{
+		"model": "gpt-6.2-sol",
+		"reasoning": {"effort": "high"},
+		"input": [{
+			"role": "user",
+			"content": [
+				{"type": "input_text", "text": "describe"},
+				{"type": "input_image", "image_url": "data:image/png;base64,BBBB", "detail": "high"}
+			]
+		}]
+	}`
+	chatBytes, _, err := ResponsesToChatCompletionsRequest([]byte(in), "gpt-6.2-sol")
+	if err != nil {
+		t.Fatalf("ResponsesToChatCompletionsRequest: %v", err)
+	}
+	got := string(chatBytes)
+	if !strings.Contains(got, `"reasoning_effort":"high"`) {
+		t.Fatalf("expected reasoning_effort=high in translated chat request, got: %s", got)
+	}
+	if !strings.Contains(got, `"type":"image_url"`) || !strings.Contains(got, `"data:image/png;base64,BBBB"`) {
+		t.Fatalf("expected image_url part in translated chat request, got: %s", got)
+	}
+}

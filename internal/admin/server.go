@@ -2,10 +2,14 @@ package admin
 
 import (
 	"bytes"
+	"context"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -66,6 +70,116 @@ func NewServer(gw *gateway.Gateway) *Server {
 	return &Server{gw: gw}
 }
 
+const adminCookieName = "reef_admin_token"
+
+func (s *Server) adminToken() (configured, resolved string) {
+	cfg := s.gw.ConfigSnapshot()
+	if cfg == nil {
+		return "", ""
+	}
+	configured = strings.TrimSpace(cfg.Server.AdminToken)
+	if configured == "" {
+		return "", ""
+	}
+	return configured, strings.TrimSpace(config.ResolveSecret(configured))
+}
+
+func constantTimeEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func (s *Server) adminAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		configured, token := s.adminToken()
+		if configured == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if token == "" {
+			// A configured token whose environment variable is missing must not
+			// silently disable admin authentication.
+			writeErr(w, http.StatusServiceUnavailable, "admin_token is configured but could not be resolved")
+			return
+		}
+		if constantTimeEqual(requestAdminToken(r), token) {
+			if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+				setAdminCookie(w, token)
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The WebUI HTML itself may be fetched from loopback without a token so
+		// `reef web` works; API calls still need the cookie set by this response.
+		if (r.URL.Path == "/" || r.URL.Path == "/index.html") && isLoopbackRemote(r.RemoteAddr) {
+			setAdminCookie(w, token)
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, http.StatusUnauthorized, "admin token required")
+			return
+		}
+		http.Error(w, "unauthorized: open this WebUI from localhost or append ?token=<admin_token>", http.StatusUnauthorized)
+	})
+}
+
+func requestAdminToken(r *http.Request) string {
+	if v := strings.TrimSpace(r.Header.Get("X-Reef-Admin-Token")); v != "" {
+		return v
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("token")); v != "" {
+		return v
+	}
+	if c, err := r.Cookie(adminCookieName); err == nil {
+		if decoded, err := url.QueryUnescape(c.Value); err == nil {
+			return strings.TrimSpace(decoded)
+		}
+	}
+	return ""
+}
+
+func setAdminCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminCookieName,
+		Value:    url.QueryEscape(token),
+		Path:     "/",
+		MaxAge:   int((12 * time.Hour).Seconds()),
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateOutboundURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("URL must use http or https")
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("URL is missing a host")
+	}
+	if ip := net.ParseIP(strings.Trim(u.Hostname(), "[]")); ip != nil {
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+			return fmt.Errorf("URL target is not a routable host")
+		}
+	}
+	return nil
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleWebUI)
@@ -81,6 +195,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/providers/smoke-test", s.handleProviderSmokeTest)
 	mux.HandleFunc("/api/providers/balance", s.handleProviderBalance)
 	mux.HandleFunc("/api/providers/clear-cooldown", s.handleClearCooldown)
+	mux.HandleFunc("/api/providers/alias", s.handleProviderAlias)
 	mux.HandleFunc("/api/routes", s.handleRoutes)
 	mux.HandleFunc("/api/routes/upsert", s.handleRouteUpsert)
 	mux.HandleFunc("/api/routes/delete", s.handleRouteDelete)
@@ -94,7 +209,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agents/restore", s.handleAgentRestore)
 	mux.HandleFunc("/api/models", s.handleModels)
 	mux.HandleFunc("/api/events", s.handleEvents)
-	return mux
+	return s.adminAuth(mux)
 }
 
 func (s *Server) handleWebUI(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +324,7 @@ func (s *Server) handleProviderUpsert(w http.ResponseWriter, r *http.Request) {
 	if pc.Type == "" {
 		pc.Type = "openai-compat"
 	}
+	prevCfg := s.gw.ConfigSnapshot()
 	cfg := s.gw.Config()
 	updated := false
 	for i := range cfg.Providers {
@@ -237,6 +353,10 @@ func (s *Server) handleProviderUpsert(w http.ResponseWriter, r *http.Request) {
 			if pc.ModelAliases == nil {
 				pc.ModelAliases = cfg.Providers[i].ModelAliases
 			}
+			if err := cfg.ValidateModelAliases(pc.ID, pc.Models, pc.ModelAliases); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			cfg.Providers[i] = pc
 			updated = true
 			break
@@ -249,12 +369,17 @@ func (s *Server) handleProviderUpsert(w http.ResponseWriter, r *http.Request) {
 		if pc.Weight <= 0 {
 			pc.Weight = 100
 		}
+		if err := cfg.ValidateModelAliases(pc.ID, pc.Models, pc.ModelAliases); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		cfg.Providers = append(cfg.Providers, pc)
 	}
 	if err := s.gw.UpdateConfig(cfg, true); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	agents.PropagateModelAliases(prevCfg, s.gw.ConfigSnapshot(), s.gw.Router().ListModels())
 	writeJSON(w, http.StatusOK, s.gw.Pool().Snapshots())
 }
 
@@ -434,31 +559,23 @@ func (s *Server) handleProviderTestDraft(w http.ResponseWriter, r *http.Request)
 	if baseURL == "" {
 		baseURL = config.DefaultBaseURL(pType)
 	}
+	if err := validateOutboundURL(baseURL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rawKey := strings.TrimSpace(body.APIKey)
 	if rawKey == "" && body.ID != "" {
-		// Reuse existing saved key when editing
+		// Reuse every saved key when editing without retyping credentials.
 		for _, p := range s.gw.Config().Providers {
 			if p.ID == body.ID {
-				rawKey = p.APIKey
+				rawKey = strings.Join(append([]string{p.APIKey}, p.APIKeys...), "\n")
 				break
 			}
 		}
 	}
-	apiKey := config.ResolveSecret(rawKey)
-
-	probeURL := baseURL + "/models"
-	switch pType {
-	case "anthropic":
-		if strings.HasSuffix(baseURL, "/v1") {
-			probeURL = baseURL + "/models"
-		} else {
-			probeURL = baseURL + "/v1/models"
-		}
-	case "gemini":
-		probeURL = baseURL + "/v1beta/models"
-		if apiKey != "" {
-			probeURL += "?key=" + url.QueryEscape(apiKey)
-		}
+	keys := config.SplitAPIKeys(rawKey)
+	if len(keys) == 0 {
+		keys = []string{""}
 	}
 
 	proxyRaw := strings.TrimSpace(body.Proxy)
@@ -473,53 +590,88 @@ func (s *Server) handleProviderTestDraft(w http.ResponseWriter, r *http.Request)
 	}
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	switch pType {
-	case "anthropic":
-		if apiKey != "" {
-			req.Header.Set("x-api-key", apiKey)
-		}
-		req.Header.Set("anthropic-version", "2023-06-01")
-	case "gemini":
-	default:
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-	}
-
-	start := time.Now()
-	resp, err := client.Do(req)
-	ttft := time.Since(start).Milliseconds()
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "ttft_ms": ttft, "error": err.Error()})
-		return
-	}
-	defer resp.Body.Close()
-	rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
-		if len(rb) > 0 {
-			s := strings.TrimSpace(string(rb))
-			if len(s) > 140 {
-				s = s[:140] + "…"
+	var lastFailure map[string]any
+	for idx, apiKey := range keys {
+		probeURL := baseURL + "/models"
+		switch pType {
+		case "anthropic":
+			if strings.HasSuffix(baseURL, "/v1") {
+				probeURL = baseURL + "/models"
+			} else {
+				probeURL = baseURL + "/v1/models"
 			}
-			msg += ": " + s
+		case "gemini":
+			probeURL = baseURL + "/v1beta/models"
+			if apiKey != "" {
+				probeURL += "?key=" + url.QueryEscape(apiKey)
+			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "status_code": resp.StatusCode, "ttft_ms": ttft, "error": msg})
+
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		switch pType {
+		case "anthropic":
+			if apiKey != "" {
+				req.Header.Set("x-api-key", apiKey)
+			}
+			req.Header.Set("anthropic-version", "2023-06-01")
+		case "gemini":
+		default:
+			if apiKey != "" {
+				req.Header.Set("Authorization", "Bearer "+apiKey)
+			}
+		}
+
+		start := time.Now()
+		resp, err := client.Do(req)
+		ttft := time.Since(start).Milliseconds()
+		if err != nil {
+			lastFailure = map[string]any{"ok": false, "ttft_ms": ttft, "error": err.Error()}
+			continue
+		}
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+			if len(rb) > 0 {
+				s := strings.TrimSpace(string(rb))
+				if len(s) > 140 {
+					s = s[:140] + "…"
+				}
+				msg += ": " + s
+			}
+			lastFailure = map[string]any{"ok": false, "status_code": resp.StatusCode, "ttft_ms": ttft, "error": msg}
+			if !retryableKeyStatus(resp.StatusCode) {
+				break
+			}
+			continue
+		}
+
+		models := extractModelIDs(rb)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"status_code": resp.StatusCode,
+			"ttft_ms":     ttft,
+			"models":      models,
+			"key_index":   idx + 1,
+			"keys_tried":  idx + 1,
+		})
 		return
 	}
 
-	models := extractModelIDs(rb)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"status_code": resp.StatusCode,
-		"ttft_ms":     ttft,
-		"models":      models,
-	})
+	if lastFailure == nil {
+		lastFailure = map[string]any{"ok": false, "error": "no API key candidates"}
+	}
+	lastFailure["keys_tried"] = len(keys)
+	writeJSON(w, http.StatusOK, lastFailure)
+}
+
+func retryableKeyStatus(code int) bool {
+	return code == http.StatusUnauthorized || code == http.StatusPaymentRequired ||
+		code == http.StatusForbidden || code == http.StatusTooManyRequests || code >= 500
 }
 
 func extractModelIDs(body []byte) []string {
@@ -608,6 +760,10 @@ func (s *Server) handleProviderSmokeTest(w http.ResponseWriter, r *http.Request)
 	}
 	if baseURL == "" {
 		baseURL = config.DefaultBaseURL(pType)
+	}
+	if err := validateOutboundURL(baseURL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	apiKey := strings.TrimSpace(config.ResolveSecret(body.APIKey))
 	if apiKey == "" && saved != nil {
@@ -726,7 +882,23 @@ func (s *Server) handleProviderSmokeTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	reply := extractSmokeReply(rb)
+	readMs := time.Since(start).Milliseconds()
+	reply, hasReply := extractSmokeReply(rb)
+	if !hasReply {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          false,
+			"model":       model,
+			"status_code": resp.StatusCode,
+			"ttft_ms":     ttft,
+			"error":       "upstream returned no assistant reply",
+		})
+		return
+	}
+	providerID := ""
+	if saved != nil {
+		providerID = saved.ID
+	}
+	s.recordSmokeTest(r.Context(), pType, model, providerID, resp.StatusCode, ttft, readMs, rb)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"model":       model,
@@ -736,17 +908,17 @@ func (s *Server) handleProviderSmokeTest(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func extractSmokeReply(body []byte) string {
+func extractSmokeReply(body []byte) (string, bool) {
 	var root map[string]any
 	if err := json.Unmarshal(body, &root); err != nil {
-		return ""
+		return "", false
 	}
 	// OpenAI
 	if choices, ok := root["choices"].([]any); ok && len(choices) > 0 {
 		if c0, ok := choices[0].(map[string]any); ok {
 			if msg, ok := c0["message"].(map[string]any); ok {
 				if txt, _ := msg["content"].(string); txt != "" {
-					return strings.TrimSpace(txt)
+					return strings.TrimSpace(txt), true
 				}
 			}
 		}
@@ -756,7 +928,7 @@ func extractSmokeReply(body []byte) string {
 		for _, item := range content {
 			if blk, ok := item.(map[string]any); ok && blk["type"] == "text" {
 				if txt, _ := blk["text"].(string); txt != "" {
-					return strings.TrimSpace(txt)
+					return strings.TrimSpace(txt), true
 				}
 			}
 		}
@@ -768,14 +940,80 @@ func extractSmokeReply(body []byte) string {
 				if parts, ok := content["parts"].([]any); ok && len(parts) > 0 {
 					if p0, ok := parts[0].(map[string]any); ok {
 						if txt, _ := p0["text"].(string); txt != "" {
-							return strings.TrimSpace(txt)
+							return strings.TrimSpace(txt), true
 						}
 					}
 				}
 			}
 		}
 	}
-	return "OK"
+	return "", false
+}
+
+// recordSmokeTest records a successful explicit smoke test so the traffic and
+// spend appear in the dashboard instead of being invisible side effects.
+func (s *Server) recordSmokeTest(ctx context.Context, pType, model, providerID string, status int, ttftMs, latencyMs int64, body []byte) {
+	in, out, cacheRead, cacheWrite := extractSmokeUsage(body, pType)
+	rec := &store.RequestRecord{
+		Agent:            "smoke-test",
+		Protocol:         pType,
+		RequestedModel:   model,
+		ResolvedModel:    model,
+		ProviderID:       providerID,
+		StatusCode:       status,
+		TTFTMs:           ttftMs,
+		LatencyMs:        latencyMs,
+		InputTokens:      in,
+		OutputTokens:     out,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+	}
+	_ = s.gw.Store().RecordRequest(ctx, rec)
+}
+
+func extractSmokeUsage(body []byte, pType string) (input, output, cacheRead, cacheWrite int64) {
+	var root map[string]any
+	if err := json.Unmarshal(body, &root); err != nil {
+		return 0, 0, 0, 0
+	}
+	num := func(m map[string]any, key string) int64 {
+		if m == nil {
+			return 0
+		}
+		switch v := m[key].(type) {
+		case float64:
+			return int64(v)
+		case int64:
+			return v
+		}
+		return 0
+	}
+	usage, _ := root["usage"].(map[string]any)
+	if usage == nil {
+		if resp, ok := root["response"].(map[string]any); ok {
+			usage, _ = resp["usage"].(map[string]any)
+		}
+	}
+	switch pType {
+	case "anthropic":
+		input = num(usage, "input_tokens")
+		output = num(usage, "output_tokens")
+		cacheRead = num(usage, "cache_read_input_tokens")
+		cacheWrite = num(usage, "cache_creation_input_tokens")
+	case "gemini":
+		if meta, ok := root["usageMetadata"].(map[string]any); ok {
+			input = num(meta, "promptTokenCount")
+			output = num(meta, "candidatesTokenCount")
+		}
+	default:
+		input = num(usage, "prompt_tokens")
+		output = num(usage, "completion_tokens")
+		if input == 0 && output == 0 {
+			input = num(usage, "input_tokens")
+			output = num(usage, "output_tokens")
+		}
+	}
+	return input, output, cacheRead, cacheWrite
 }
 
 func (s *Server) handleProviderBalance(w http.ResponseWriter, r *http.Request) {
@@ -874,6 +1112,59 @@ func (s *Server) handleClearCooldown(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	s.gw.Pool().ClearCooldown(body.ID)
+	writeJSON(w, http.StatusOK, s.gw.Pool().Snapshots())
+}
+
+// handleProviderAlias sets or removes one model alias. It exists because a full
+// provider upsert cannot distinguish "no aliases" from "leave aliases alone":
+// an empty map is omitted from JSON, which used to resurrect removed aliases.
+func (s *Server) handleProviderAlias(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var body struct {
+		Provider string `json:"provider"`
+		Upstream string `json:"upstream"`
+		Alias    string `json:"alias"`
+		Remove   bool   `json:"remove"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Provider = strings.TrimSpace(body.Provider)
+	body.Upstream = strings.TrimSpace(body.Upstream)
+	body.Alias = strings.TrimSpace(body.Alias)
+	if body.Provider == "" || body.Upstream == "" {
+		writeErr(w, http.StatusBadRequest, "provider and upstream are required")
+		return
+	}
+	if !body.Remove && body.Alias == "" {
+		writeErr(w, http.StatusBadRequest, "alias is required unless remove=true")
+		return
+	}
+	prevCfg := s.gw.ConfigSnapshot()
+	cfg := s.gw.Config()
+	var applyErr error
+	if body.Remove {
+		applyErr = cfg.RemoveProviderModelAlias(body.Provider, body.Upstream)
+	} else {
+		applyErr = cfg.SetProviderModelAlias(body.Provider, body.Upstream, body.Alias)
+	}
+	if applyErr != nil {
+		if errors.Is(applyErr, config.ErrProviderNotFound) {
+			writeErr(w, http.StatusNotFound, applyErr.Error())
+			return
+		}
+		writeErr(w, http.StatusBadRequest, applyErr.Error())
+		return
+	}
+	if err := s.gw.UpdateConfig(cfg, true); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	agents.PropagateModelAliases(prevCfg, s.gw.ConfigSnapshot(), s.gw.Router().ListModels())
 	writeJSON(w, http.StatusOK, s.gw.Pool().Snapshots())
 }
 

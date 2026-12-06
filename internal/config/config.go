@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,6 +29,7 @@ type ServerConfig struct {
 	AdminListen       string `yaml:"admin_listen" json:"admin_listen"`
 	Proxy             string `yaml:"proxy,omitempty" json:"proxy,omitempty"`
 	AuthToken         string `yaml:"auth_token,omitempty" json:"auth_token,omitempty"`
+	AdminToken        string `yaml:"admin_token,omitempty" json:"admin_token,omitempty"`
 	RequestTimeoutSec int    `yaml:"request_timeout_sec,omitempty" json:"request_timeout_sec,omitempty"`
 }
 
@@ -58,42 +61,70 @@ type ProviderConfig struct {
 	TimeoutSec      int               `yaml:"timeout_sec,omitempty" json:"timeout_sec,omitempty"`
 	Headers         map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
 	Models          []string          `yaml:"models,omitempty" json:"models,omitempty"`
-	ModelAliases    map[string]string `yaml:"model_aliases,omitempty" json:"model_aliases,omitempty"`
+	ModelAliases    map[string]string `yaml:"model_aliases,omitempty" json:"model_aliases"`
 }
 
-// EffectiveAPIKeys returns all resolved, non-empty, deduplicated API keys for this provider.
-func (p ProviderConfig) EffectiveAPIKeys() []string {
+// SplitAPIKeys resolves and splits newline- or comma-separated key lists, which
+// is the format the WebUI writes into ProviderConfig.APIKey. Empty entries and
+// comment lines are ignored.
+func SplitAPIKeys(raw string) []string {
 	seen := make(map[string]struct{})
 	var out []string
-	add := func(raw string) {
-		k := strings.TrimSpace(ResolveSecret(raw))
-		if k == "" {
+	addResolved := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" || strings.HasPrefix(value, "#") {
 			return
 		}
-		if _, ok := seen[k]; !ok {
-			seen[k] = struct{}{}
-			out = append(out, k)
+		if _, ok := seen[value]; ok {
+			return
 		}
+		seen[value] = struct{}{}
+		out = append(out, value)
 	}
-	add(p.APIKey)
-	for _, raw := range p.APIKeys {
-		add(raw)
+	for _, token := range splitKeyTokens(raw) {
+		for _, resolved := range splitKeyTokens(ResolveSecret(token)) {
+			addResolved(resolved)
+		}
 	}
 	return out
 }
 
-// RawAPIKeyCount returns the total number of configured key entries (before env resolution).
-func (p ProviderConfig) RawAPIKeyCount() int {
-	n := 0
-	if strings.TrimSpace(p.APIKey) != "" {
-		n++
-	}
-	for _, k := range p.APIKeys {
-		if strings.TrimSpace(k) != "" {
-			n++
+func splitKeyTokens(raw string) []string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		for _, part := range strings.Split(line, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
 		}
 	}
-	return n
+	return out
+}
+
+// EffectiveAPIKeys returns all resolved, non-empty, deduplicated API keys for this provider.
+func (p ProviderConfig) EffectiveAPIKeys() []string {
+	out := SplitAPIKeys(p.APIKey)
+	for _, raw := range p.APIKeys {
+		out = append(out, SplitAPIKeys(raw)...)
+	}
+	seen := make(map[string]struct{}, len(out))
+	deduped := out[:0]
+	for _, key := range out {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		deduped = append(deduped, key)
+	}
+	return deduped
+}
+
+// RawAPIKeyCount returns the number of usable key entries, matching the keys
+// actually available to the pool (including newline/comma-separated lists).
+func (p ProviderConfig) RawAPIKeyCount() int {
+	return len(p.EffectiveAPIKeys())
 }
 
 type RouteTarget struct {
@@ -146,6 +177,54 @@ func LogPath() string {
 
 func EnsureConfigDir() error {
 	return os.MkdirAll(ConfigDir(), 0o755)
+}
+
+func randomToken(prefix string) (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(buf), nil
+}
+
+// EnsureAccessTokens generates gateway and admin tokens when they are unset,
+// persists the config, and reports whether anything changed. The gateway token
+// is only generated for a new config: enabling it on an existing install would
+// immediately 401 every agent that was synced before the token existed. The
+// admin token is always generated because the CLI and WebUI read it live.
+func EnsureAccessTokens(cfg *Config, path string) (bool, error) {
+	if cfg == nil {
+		return false, fmt.Errorf("config is nil")
+	}
+	fresh := path == ""
+	if path != "" {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			fresh = true
+		}
+	}
+	changed := false
+	if fresh && strings.TrimSpace(cfg.Server.AuthToken) == "" {
+		token, err := randomToken("rk-gw-")
+		if err != nil {
+			return false, err
+		}
+		cfg.Server.AuthToken = token
+		changed = true
+	}
+	if strings.TrimSpace(cfg.Server.AdminToken) == "" {
+		token, err := randomToken("rk-admin-")
+		if err != nil {
+			return false, err
+		}
+		cfg.Server.AdminToken = token
+		changed = true
+	}
+	if changed && path != "" {
+		if err := Save(path, cfg); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
 }
 
 func DefaultConfig() *Config {

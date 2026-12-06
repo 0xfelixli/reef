@@ -12,6 +12,7 @@ Designed as a companion to `manta`: `manta` manages your network proxy layer, wh
   - Bidirectional **Anthropic Messages ↔ OpenAI Chat Completions** translation (including SSE streaming & tool calls).
 - **Provider Pooling & Automatic Failover**:
   - Curated preset gallery + live `Test & Fetch` model discovery with multi-keyword search.
+  - Per-model aliases with collision checks: set them in the WebUI/TUI provider form or with `reef provider alias <id> <upstream> <alias>`. An alias is the full public name (`Axx`); `providerID/Axx` still pins one provider.
   - Exponential-backoff cooldown on `429` / `402` / `5xx` / timeouts with instant pre-TTFT failover (never penalizes client-cancelled requests).
   - Native upstream proxy support (1-click toggle for `manta` at `http://127.0.0.1:7890`).
 - **One-Click Agent Sync (with Automatic Backup & Restore)**:
@@ -19,6 +20,9 @@ Designed as a companion to `manta`: `manta` manages your network proxy layer, wh
   - **Pi Agent** (`~/.pi/agent/models.json` & `settings.json`)
   - **Claude Code** (`~/.claude/settings.json`)
   - Plus shell export helper: `eval "$(reef env claude|codex|pi|opencode|gemini)"`.
+- **Request-Level Observability Without the UI**:
+  - `reef traffic` reads the local SQLite store directly (no daemon needed) with `--agent`, `--provider`, `--model`, `--errors`, and `--since today|90m|24h|7d|2026-12-01`.
+  - `--json` emits full records for scripts; `--follow` tails new requests live over the admin SSE stream.
 
 ## Install
 
@@ -44,6 +48,9 @@ reef web              # Open embedded WebUI (Light / Dark)
 reef tui              # Open 5-tab terminal dashboard
 reef sync codex       # Sync gateway & model to Codex CLI
 reef sync pi          # Sync gateway & models to Pi Agent
+reef provider alias relay Axxx Axx  # Expose upstream model Axxx as Axx
+reef traffic --errors --since 24h   # Inspect recent requests (works offline)
+reef traffic --follow # Tail live requests from the running daemon
 reef doctor           # Diagnose gateway, proxy, providers & agents
 reef restart          # Cleanly restart daemon
 reef down             # Stop daemon

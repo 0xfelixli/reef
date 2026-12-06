@@ -32,7 +32,7 @@ type SyncOptions struct {
 	Model     string
 	FastModel string
 	Models    []string // Optional explicit subset of models for multi-model agents
-	Clean     bool     // Pi/OMP: replace other providers with only reef
+	Clean     bool     // Multi-provider agents (pi/omp/opencode/fx): keep only reef provider
 }
 
 func homeDir() string {
@@ -67,6 +67,34 @@ func ensureBackup(p string) error {
 		return err
 	}
 	return os.WriteFile(bp, data, 0o600)
+}
+
+func writeFileAtomic(p string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(p)
+	tmp, err := os.CreateTemp(dir, ".reef-sync-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func fileExists(p string) bool {
@@ -165,7 +193,7 @@ func inspectPi(baseURL string) Status {
 				st.Connected = false
 			}
 			if arr, ok := s["enabledModels"].([]any); ok && len(arr) == 1 {
-				if first, _ := arr[0].(string); first == "reef/*" {
+				if first, _ := arr[0].(string); first == "reef/**" || first == "reef/*" {
 					st.CleanMode = true
 				}
 			}
@@ -220,6 +248,7 @@ func inspectOpenCode(baseURL string) Status {
 		if json.Unmarshal(data, &doc) == nil {
 			if rp, ok := doc.Provider["reef"]; ok && strings.HasPrefix(rp.Options.BaseURL, baseURL) {
 				st.Connected = strings.HasPrefix(doc.Model, "reef/")
+				st.CleanMode = len(doc.Provider) == 1
 				st.ModelCount = len(rp.Models)
 				for id := range rp.Models {
 					st.SyncedModels = append(st.SyncedModels, id)
@@ -285,6 +314,7 @@ func inspectFx(baseURL string) Status {
 		if json.Unmarshal(data, &doc) == nil {
 			if rp, ok := doc.Providers["reef"]; ok && strings.HasPrefix(rp.BaseURL, baseURL) && doc.Provider == "reef" {
 				st.Connected = true
+				st.CleanMode = len(doc.Providers) == 1
 				for m := range rp.ModelMetadata {
 					st.SyncedModels = append(st.SyncedModels, m)
 				}
@@ -320,6 +350,7 @@ func inspectOmp(baseURL string) Status {
 		if yaml.Unmarshal(data, &m) == nil {
 			if rp, ok := m.Providers["reef"]; ok && strings.HasPrefix(rp.BaseURL, baseURL) {
 				st.Connected = true
+				st.CleanMode = len(m.Providers) == 1
 				st.ModelCount = len(rp.Models)
 				for _, mdl := range rp.Models {
 					if mdl.ID != "" {
@@ -405,7 +436,7 @@ func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, model
 		if tok == "" {
 			tok = "rk-opencode-local"
 		}
-		return syncOpenCode(cfg.Server.Listen, tok, defaultModel, targetModels)
+		return syncOpenCode(cfg.Server.Listen, tok, defaultModel, targetModels, opts.Clean)
 	case "gemini":
 		if tok == "" {
 			tok = "rk-gemini-local"
@@ -413,7 +444,7 @@ func SyncWithOptions(agentID string, opts SyncOptions, cfg *config.Config, model
 		return syncGemini(cfg.Server.Listen, tok, defaultModel)
 	case "fx":
 		hasAuth := strings.TrimSpace(config.ResolveSecret(cfg.Server.AuthToken)) != ""
-		return syncFx(cfg.Server.Listen, hasAuth, defaultModel, targetModels)
+		return syncFx(cfg.Server.Listen, hasAuth, defaultModel, targetModels, opts.Clean)
 	default:
 		return fmt.Errorf("unsupported agent %q (supported: codex, pi, omp, fx, claude, opencode, gemini)", agentID)
 	}
@@ -482,7 +513,7 @@ http_headers = { "Authorization" = "Bearer %s", "X-Reef-Agent" = "codex" }
 `, listen, token)
 
 	content = strings.TrimRight(content, "\n") + "\n" + reefBlock
-	return os.WriteFile(p, []byte(content), 0o600)
+	return writeFileAtomic(p, []byte(content), 0o600)
 }
 
 // upsertTopLevelTOMLKey replaces a top-level key before the first [section], or inserts it at top.
@@ -536,10 +567,10 @@ func syncPi(listen, token, defaultModel string, models []string, clean bool) err
 
 	modelEntries := make([]map[string]any, 0, len(models))
 	for _, m := range models {
-		modelEntries = append(modelEntries, map[string]any{"id": m})
+		modelEntries = append(modelEntries, map[string]any{"id": m, "reasoning": true})
 	}
 	if len(modelEntries) == 0 && defaultModel != "" {
-		modelEntries = append(modelEntries, map[string]any{"id": defaultModel})
+		modelEntries = append(modelEntries, map[string]any{"id": defaultModel, "reasoning": true})
 	}
 
 	providersObj["reef"] = map[string]any{
@@ -553,7 +584,7 @@ func syncPi(listen, token, defaultModel string, models []string, clean bool) err
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(mp, mb, 0o600); err != nil {
+	if err := writeFileAtomic(mp, mb, 0o600); err != nil {
 		return err
 	}
 
@@ -567,22 +598,26 @@ func syncPi(listen, token, defaultModel string, models []string, clean bool) err
 		settingsDoc["defaultModel"] = defaultModel
 	}
 	if clean {
-		settingsDoc["enabledModels"] = []string{"reef/*"}
+		settingsDoc["enabledModels"] = []string{"reef/**"}
 	} else {
 		var enabled []string
 		hasReef := false
 		if arr, ok := settingsDoc["enabledModels"].([]any); ok {
 			for _, v := range arr {
 				if s, ok := v.(string); ok {
-					if s == "reef/*" {
-						hasReef = true
+					if s == "reef/*" || s == "reef/**" {
+						if !hasReef {
+							enabled = append(enabled, "reef/**")
+							hasReef = true
+						}
+						continue
 					}
 					enabled = append(enabled, s)
 				}
 			}
 		}
 		if !hasReef {
-			enabled = append([]string{"reef/*"}, enabled...)
+			enabled = append([]string{"reef/**"}, enabled...)
 		}
 		settingsDoc["enabledModels"] = enabled
 	}
@@ -590,7 +625,7 @@ func syncPi(listen, token, defaultModel string, models []string, clean bool) err
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(sp, sb, 0o600)
+	return writeFileAtomic(sp, sb, 0o600)
 }
 
 func syncClaude(listen, token, defaultModel, fastModel string) error {
@@ -624,10 +659,10 @@ func syncClaude(listen, token, defaultModel, fastModel string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o600)
+	return writeFileAtomic(p, b, 0o600)
 }
 
-func syncOpenCode(listen, token, defaultModel string, models []string) error {
+func syncOpenCode(listen, token, defaultModel string, models []string, clean bool) error {
 	p := opencodeConfigPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
@@ -643,7 +678,7 @@ func syncOpenCode(listen, token, defaultModel string, models []string) error {
 		doc["$schema"] = "https://opencode.ai/config.json"
 	}
 	providers, _ := doc["provider"].(map[string]any)
-	if providers == nil {
+	if providers == nil || clean {
 		providers = map[string]any{}
 	}
 	modelMap := map[string]any{}
@@ -670,7 +705,7 @@ func syncOpenCode(listen, token, defaultModel string, models []string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o600)
+	return writeFileAtomic(p, b, 0o600)
 }
 
 func syncGemini(listen, token, defaultModel string) error {
@@ -714,10 +749,10 @@ func syncGemini(listen, token, defaultModel string) error {
 			out = append(out, fmt.Sprintf("%s=%s", key, v))
 		}
 	}
-	return os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o600)
+	return writeFileAtomic(p, []byte(strings.Join(out, "\n")+"\n"), 0o600)
 }
 
-func syncFx(listen string, hasAuth bool, defaultModel string, models []string) error {
+func syncFx(listen string, hasAuth bool, defaultModel string, models []string, clean bool) error {
 	p := fxSettingsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
@@ -730,22 +765,48 @@ func syncFx(listen string, hasAuth bool, defaultModel string, models []string) e
 		_ = json.Unmarshal(data, &doc)
 	}
 	providers, _ := doc["providers"].(map[string]any)
-	if providers == nil {
+	var existingMeta map[string]any
+	if existingReef, ok := providers["reef"].(map[string]any); ok {
+		existingMeta, _ = existingReef["model_metadata"].(map[string]any)
+	}
+	if providers == nil || clean {
 		providers = map[string]any{}
 	}
 	authObj := map[string]any{"type": "none"}
 	if hasAuth {
 		authObj = map[string]any{"type": "bearer", "env": "REEF_AUTH_TOKEN"}
 	}
+	buildFxMeta := func(model string) map[string]any {
+		entry := map[string]any{}
+		if prev, ok := existingMeta[model].(map[string]any); ok {
+			for k, v := range prev {
+				entry[k] = v
+			}
+		}
+		if _, ok := entry["supports_tool_use"]; !ok {
+			entry["supports_tool_use"] = true
+		}
+		if _, ok := entry["supports_vision"]; !ok {
+			entry["supports_vision"] = true
+		}
+		if _, ok := entry["reasoning_efforts"].(map[string]any); !ok {
+			entry["reasoning_efforts"] = map[string]any{
+				"low":    map[string]any{"reasoning": map[string]any{"effort": "low"}},
+				"medium": map[string]any{"reasoning": map[string]any{"effort": "medium"}},
+				"high":   map[string]any{"reasoning": map[string]any{"effort": "high"}},
+			}
+		}
+		return entry
+	}
 	meta := map[string]any{}
 	for _, m := range models {
-		meta[m] = map[string]any{"supports_tool_use": true}
+		meta[m] = buildFxMeta(m)
 	}
 	if len(meta) == 0 && defaultModel != "" {
-		meta[defaultModel] = map[string]any{"supports_tool_use": true}
+		meta[defaultModel] = buildFxMeta(defaultModel)
 	}
 	providers["reef"] = map[string]any{
-		"protocol":       "openai-chat-completions",
+		"protocol":       "openai-responses",
 		"base_url":       fmt.Sprintf("http://%s/v1", listen),
 		"auth":           authObj,
 		"fetch_models":   true,
@@ -767,7 +828,7 @@ func syncFx(listen string, hasAuth bool, defaultModel string, models []string) e
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, append(b, '\n'), 0o600)
+	return writeFileAtomic(p, append(b, '\n'), 0o600)
 }
 
 func syncOmp(listen, token, defaultModel string, models []string, clean bool) error {
@@ -801,6 +862,7 @@ func syncOmp(listen, token, defaultModel string, models []string, clean bool) er
 			"name":          m,
 			"api":           "openai-completions",
 			"input":         []string{"text", "image"},
+			"reasoning":     true,
 			"contextWindow": 128000,
 			"maxTokens":     8192,
 		})
@@ -811,6 +873,7 @@ func syncOmp(listen, token, defaultModel string, models []string, clean bool) er
 			"name":          defaultModel,
 			"api":           "openai-completions",
 			"input":         []string{"text", "image"},
+			"reasoning":     true,
 			"contextWindow": 128000,
 			"maxTokens":     8192,
 		})
@@ -825,7 +888,7 @@ func syncOmp(listen, token, defaultModel string, models []string, clean bool) er
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(mp, mb, 0o600); err != nil {
+	if err := writeFileAtomic(mp, mb, 0o600); err != nil {
 		return err
 	}
 
@@ -846,7 +909,125 @@ func syncOmp(listen, token, defaultModel string, models []string, clean bool) er
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cp, cb, 0o600)
+	return writeFileAtomic(cp, cb, 0o600)
+}
+
+// PropagateModelAliases re-syncs already-connected agents whose CurrentModel,
+// FastModel, or SyncedModels still reference an old upstream model name or a
+// previous alias after provider aliases change. Returns IDs of updated agents.
+func PropagateModelAliases(prevCfg, nextCfg *config.Config, activeModels []string) []string {
+	if nextCfg == nil {
+		return nil
+	}
+	rename := buildAliasRenameMap(prevCfg, nextCfg)
+	if len(rename) == 0 {
+		return nil
+	}
+	var updated []string
+	for _, st := range ListStatus(nextCfg) {
+		if !st.Connected {
+			continue
+		}
+		changed := false
+		nextModel := st.CurrentModel
+		if mapped, ok := rename[nextModel]; ok && mapped != nextModel {
+			nextModel = mapped
+			changed = true
+		}
+		nextFast := st.FastModel
+		if mapped, ok := rename[nextFast]; ok && mapped != nextFast {
+			nextFast = mapped
+			changed = true
+		}
+		var nextModels []string
+		if len(st.SyncedModels) > 0 {
+			seen := make(map[string]bool, len(st.SyncedModels))
+			for _, m := range st.SyncedModels {
+				target := m
+				if mapped, ok := rename[m]; ok && mapped != m {
+					target = mapped
+					changed = true
+				}
+				if target != "" && !seen[target] {
+					seen[target] = true
+					nextModels = append(nextModels, target)
+				}
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := SyncWithOptions(st.ID, SyncOptions{
+			Model:     nextModel,
+			FastModel: nextFast,
+			Models:    nextModels,
+			Clean:     st.CleanMode,
+		}, nextCfg, activeModels); err == nil {
+			updated = append(updated, st.ID)
+		}
+	}
+	return updated
+}
+
+func buildAliasRenameMap(prevCfg, nextCfg *config.Config) map[string]string {
+	rename := map[string]string{}
+	bare := map[string]string{}
+	bareAmbiguous := map[string]bool{}
+
+	nextByID := make(map[string]config.ProviderConfig, len(nextCfg.Providers))
+	for _, p := range nextCfg.Providers {
+		nextByID[p.ID] = p
+		for up, al := range p.ModelAliases {
+			up = strings.TrimSpace(up)
+			al = strings.TrimSpace(al)
+			if up == "" || al == "" || up == al {
+				continue
+			}
+			qualified := p.ID + "/" + al
+			rename[p.ID+"/"+up] = qualified
+			if prev, ok := bare[up]; ok && prev != qualified {
+				bareAmbiguous[up] = true
+			} else {
+				bare[up] = qualified
+			}
+		}
+	}
+	for up, target := range bare {
+		if !bareAmbiguous[up] {
+			if _, exists := rename[up]; !exists {
+				rename[up] = target
+			}
+		}
+	}
+
+	if prevCfg != nil {
+		for _, prevP := range prevCfg.Providers {
+			nextP, exists := nextByID[prevP.ID]
+			if !exists {
+				continue
+			}
+			for up, oldAl := range prevP.ModelAliases {
+				up = strings.TrimSpace(up)
+				oldAl = strings.TrimSpace(oldAl)
+				if up == "" || oldAl == "" {
+					continue
+				}
+				newAl := strings.TrimSpace(nextP.ModelAliases[up])
+				target := nextP.ID + "/" + up
+				if newAl != "" {
+					target = nextP.ID + "/" + newAl
+				}
+				oldQualified := prevP.ID + "/" + oldAl
+				if target != oldQualified {
+					rename[oldQualified] = target
+				}
+				if target != oldAl {
+					rename[oldAl] = target
+				}
+			}
+		}
+	}
+	return rename
 }
 
 func Restore(agentID string) error {
@@ -856,7 +1037,7 @@ func Restore(agentID string) error {
 		if err != nil {
 			return fmt.Errorf("no backup found at %s", bp)
 		}
-		if err := os.WriteFile(p, data, 0o600); err != nil {
+		if err := writeFileAtomic(p, data, 0o600); err != nil {
 			return err
 		}
 		_ = os.Remove(bp)

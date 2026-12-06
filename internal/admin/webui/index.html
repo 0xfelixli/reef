@@ -1368,7 +1368,7 @@ function isAgentDirty(a, draft) {
     if (draft.models.length !== prev.size || draft.models.some(m => !prev.has(m))) return true;
   }
   if (a.id === 'claude' && draft.fast !== undefined && draft.fast !== (a.fast_model || '')) return true;
-  if (a.id === 'pi' && draft.clean !== undefined && draft.clean !== !!a.clean_mode) return true;
+  if (isMultiAgent(a.id) && draft.clean !== undefined && draft.clean !== !!a.clean_mode) return true;
   return false;
 }
 
@@ -1447,7 +1447,7 @@ function renderAgents() {
             <select id="agentFast-${a.id}" class="input mono" onchange="onAgentControlChange('${a.id}')">${buildModelOptionsHTML(curFast, 'Same as default')}</select>
           </div>`;
       }
-      if (a.id === 'pi' || a.id === 'omp') {
+      if (isMulti) {
         controlsHTML += `
           <label style="display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12.5px;padding-top:2px">
             <span class="text-2">Only show reef provider</span>

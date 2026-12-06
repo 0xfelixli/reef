@@ -98,10 +98,10 @@ func ResponsesToChatCompletionsRequest(body []byte, upstreamModel string) ([]byt
 				if role == "developer" {
 					role = "system"
 				}
-				txt := extractResponsesContent(item["content"])
+				content := convertResponsesContent(item["content"])
 				messages = append(messages, map[string]any{
 					"role":    role,
-					"content": txt,
+					"content": content,
 				})
 			}
 		}
@@ -116,6 +116,11 @@ func ResponsesToChatCompletionsRequest(body []byte, upstreamModel string) ([]byt
 	}
 	if v, ok := req["top_p"]; ok {
 		out["top_p"] = v
+	}
+	if reasoning, ok := req["reasoning"].(map[string]any); ok {
+		if eff, _ := reasoning["effort"].(string); strings.TrimSpace(eff) != "" {
+			out["reasoning_effort"] = strings.TrimSpace(eff)
+		}
 	}
 
 	// Tools
@@ -159,22 +164,68 @@ func ResponsesToChatCompletionsRequest(body []byte, upstreamModel string) ([]byt
 	return b, stream, err
 }
 
-func extractResponsesContent(v any) string {
+func convertResponsesContent(v any) any {
 	switch c := v.(type) {
 	case string:
 		return c
 	case []any:
-		var parts []string
+		hasImage := false
+		for _, item := range c {
+			if m, ok := item.(map[string]any); ok && m["type"] == "input_image" {
+				hasImage = true
+				break
+			}
+		}
+		if !hasImage {
+			var parts []string
+			for _, item := range c {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if t, _ := m["text"].(string); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+		var out []map[string]any
 		for _, item := range c {
 			m, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			if t, _ := m["text"].(string); t != "" {
-				parts = append(parts, t)
+			switch m["type"] {
+			case "input_image":
+				imgURL, _ := m["image_url"].(string)
+				if imgURL == "" {
+					if nested, ok := m["image_url"].(map[string]any); ok {
+						imgURL, _ = nested["url"].(string)
+					}
+				}
+				if imgURL != "" {
+					imgObj := map[string]any{"url": imgURL}
+					if detail, _ := m["detail"].(string); detail != "" {
+						imgObj["detail"] = detail
+					}
+					out = append(out, map[string]any{
+						"type":      "image_url",
+						"image_url": imgObj,
+					})
+				}
+			default:
+				if t, _ := m["text"].(string); t != "" {
+					out = append(out, map[string]any{
+						"type": "text",
+						"text": t,
+					})
+				}
 			}
 		}
-		return strings.Join(parts, "\n")
+		if len(out) == 0 {
+			return ""
+		}
+		return out
 	default:
 		return ""
 	}

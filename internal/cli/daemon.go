@@ -18,12 +18,19 @@ import (
 	"github.com/0xfelixli/reef/internal/store"
 )
 
+func adminClientFor(cfg *config.Config) *admin.Client {
+	return admin.NewClient(cfg.Server.AdminListen, config.ResolveSecret(cfg.Server.AdminToken))
+}
+
 func runServe(cfgPath string) error {
 	if err := config.EnsureConfigDir(); err != nil {
 		return err
 	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		return err
+	}
+	if _, err := config.EnsureAccessTokens(cfg, cfgPath); err != nil {
 		return err
 	}
 	st, err := store.Open(config.DBPath())
@@ -48,12 +55,16 @@ func runServe(cfgPath string) error {
 	go watchConfigFile(cfgPath, gw, watchStop)
 
 	gwSrv := &http.Server{
-		Addr:    cfg.Server.Listen,
-		Handler: gw.Handler(),
+		Addr:              cfg.Server.Listen,
+		Handler:           gw.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	admSrv := &http.Server{
-		Addr:    cfg.Server.AdminListen,
-		Handler: adm.Handler(),
+		Addr:              cfg.Server.AdminListen,
+		Handler:           adm.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	_ = os.WriteFile(config.PIDPath(), []byte(strconv.Itoa(os.Getpid())), 0o644)
@@ -96,7 +107,10 @@ func startDaemonDetached(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	client := admin.NewClient(cfg.Server.AdminListen)
+	if _, err := config.EnsureAccessTokens(cfg, cfgPath); err != nil {
+		return err
+	}
+	client := adminClientFor(cfg)
 	if _, err := client.Status(context.Background()); err == nil {
 		return nil // already running
 	}
@@ -150,7 +164,7 @@ func stopDaemon(cfgPath string) error {
 	// Fallback: ask live admin server for its PID in case pid file is missing or stale
 	if pid == 0 {
 		if cfg, err := config.Load(cfgPath); err == nil {
-			client := admin.NewClient(cfg.Server.AdminListen)
+			client := adminClientFor(cfg)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			st, err := client.Status(ctx)
 			cancel()

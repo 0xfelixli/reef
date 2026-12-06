@@ -30,3 +30,18 @@ func TestReloadResetsKeyCooldownsWhenKeysChange(t *testing.T) {
 		t.Fatalf("key cooldown survived key rotation, got %q", key)
 	}
 }
+
+func TestPickAPIKeyReportsAllCooling(t *testing.T) {
+	cfg := &config.Config{Providers: []config.ProviderConfig{{
+		ID: "relay", Type: "openai-compat", APIKeys: []string{"key-1", "key-2"}, Enabled: true,
+	}}}
+	cfg.Normalize()
+	pool := NewPool(cfg)
+	for i := 0; i < 2; i++ {
+		key, _ := pool.PickAPIKey("relay")
+		pool.MarkKeyFailure("relay", key, 429, "rate limited")
+	}
+	if key, count := pool.PickAPIKey("relay"); key != "" || count != 2 {
+		t.Fatalf("PickAPIKey with all keys cooling = (%q, %d), want (\"\", 2)", key, count)
+	}
+}

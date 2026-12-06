@@ -23,18 +23,29 @@ import (
 
 type Client struct {
 	baseURL string
+	token   string
 	http    *http.Client
 }
 
-func NewClient(adminListen string) *Client {
+func NewClient(adminListen string, adminToken ...string) *Client {
 	base := strings.TrimSpace(adminListen)
 	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
 		base = "http://" + base
 	}
 	base = strings.TrimRight(base, "/")
-	return &Client{
+	c := &Client{
 		baseURL: base,
 		http:    &http.Client{Timeout: 12 * time.Second},
+	}
+	if len(adminToken) > 0 {
+		c.token = strings.TrimSpace(adminToken[0])
+	}
+	return c
+}
+
+func (c *Client) authorize(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("X-Reef-Admin-Token", c.token)
 	}
 }
 
@@ -174,6 +185,17 @@ func (c *Client) ClearCooldown(ctx context.Context, id string) ([]provider.Snaps
 	return out, err
 }
 
+func (c *Client) SetProviderAlias(ctx context.Context, providerID, upstream, alias string, remove bool) ([]provider.Snapshot, error) {
+	var out []provider.Snapshot
+	err := c.postJSON(ctx, "/api/providers/alias", map[string]any{
+		"provider": providerID,
+		"upstream": upstream,
+		"alias":    alias,
+		"remove":   remove,
+	}, &out)
+	return out, err
+}
+
 func (c *Client) Routes(ctx context.Context) ([]router.RouteInfo, error) {
 	var out []router.RouteInfo
 	err := c.getJSON(ctx, "/api/routes", &out)
@@ -252,6 +274,7 @@ func (c *Client) SubscribeEvents(ctx context.Context) (<-chan gateway.Event, err
 	if err != nil {
 		return nil, err
 	}
+	c.authorize(req)
 	streamClient := &http.Client{}
 	resp, err := streamClient.Do(req)
 	if err != nil {
@@ -291,6 +314,7 @@ func (c *Client) getJSON(ctx context.Context, path string, dst any) error {
 	if err != nil {
 		return err
 	}
+	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -313,6 +337,7 @@ func (c *Client) postJSON(ctx context.Context, path string, body any, dst any) e
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err

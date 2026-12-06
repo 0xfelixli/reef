@@ -305,17 +305,9 @@ func (p *Pool) PickAPIKey(id string) (string, int) {
 			return k, len(keys)
 		}
 	}
-	// All keys cooling: pick the one with earliest expiry
-	bestIdx := 0
-	bestUntil := st.keyCooldowns[keys[0]]
-	for i := 1; i < len(keys); i++ {
-		if st.keyCooldowns[keys[i]].Before(bestUntil) {
-			bestUntil = st.keyCooldowns[keys[i]]
-			bestIdx = i
-		}
-	}
-	st.keyCursor = (bestIdx + 1) % len(keys)
-	return keys[bestIdx], len(keys)
+	// Every key is cooling: report it so the caller fails over instead of
+	// retrying credentials that are known to be rejected or rate limited.
+	return "", len(keys)
 }
 
 // MarkKeyFailure cools down a specific key when a provider has multiple keys.
